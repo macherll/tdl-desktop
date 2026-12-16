@@ -1,0 +1,14 @@
+# Binaries & build outputs
+*.exe
+*.dll
+*.pdb
+
+# Local user configs & runtime logs
+tdl-gui.ini
+*.log
+*.tmp
+
+# Telegram / tdl local session data (NEVER commit)
+.tdl/
+tdata/
+tdl-export*.json
