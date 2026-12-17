@@ -1,6 +1,6 @@
 ﻿param(
     [string]$OutputDir = (Join-Path $PSScriptRoot "dist"),
-    [string]$ExeName = "TDL下载工具.exe"
+    [string]$ExeName = "TDL-Desktop.exe"
 )
 
 $ErrorActionPreference = "Stop"

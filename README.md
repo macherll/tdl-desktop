@@ -1,6 +1,6 @@
-# TDL-Next 下载工具 (tdl-gui)
+# TDL Desktop (`tdl-desktop`)
 
-基于 [beautifulrem/tdl-next](https://github.com/beautifulrem/tdl-next)（`tdln.exe`，Rust 重写版，向下兼容旧版 [iyear/tdl](https://github.com/iyear/tdl)）打造的现代化 Windows 原生图形界面客户端（纯 C# WinForms + GDI+ / Win32 DWM，**零第三方依赖、单文件 `.exe`、无黑框、原生支持高 DPI 缩放**）。
+基于 [beautifulrem/tdl-next](https://github.com/beautifulrem/tdl-next)（`tdln.exe`，Rust 重写版，向下兼容旧版 [iyear/tdl](https://github.com/iyear/tdl)）打造的现代化 Windows 原生 Telegram 媒体下载与 VPS 中转桌面客户端（纯 C# WinForms + GDI+ / Win32 DWM，**零第三方依赖、单文件 `.exe`、无黑框、原生支持高 DPI 缩放**）。
 
 > 📘 **完整改动说明、上手流程、开发避坑备忘与后续优化清单** 请见：[PROJECT_GUIDE.md](PROJECT_GUIDE.md)。
 
@@ -30,14 +30,14 @@
 - 自动拉取允许串流的媒体列表，一键拉起 `mpv` / `PotPlayer` 拖动播放（自动附带 `Authorization: Bearer` 头），或复制 `mpv` / `curl` / 鉴权信息。
 
 ### 5. 传输历史（History）
-- 自动持久化最近 200 条完成/失败记录至 `tdl-gui-history.json`，支持关键字搜索与双击定位本地文件。
+- 自动持久化最近 200 条完成/失败记录至 `tdl-desktop-history.json`（自动兼容迁移旧版 `tdl-gui-history.json`），支持关键字搜索与双击定位本地文件。
 
 ### 6. 多账号管理与环境体检（Accounts & Doctor）
 - **多账号命名空间**：`tdln account ls --json` 管理多账号，一键切换命名空间、发起**扫码登录 (`-T qr`)**、**验证码登录 (`-T code`)**、**导入 Desktop `tdata` (`-T desktop`)** 与登出。
 - **环境体检（`tdln doctor --json`）**：一键检测代理连通性、SQLite WAL 完整性、密钥库、NTP 时钟偏移与 DC 拓扑，附完整 JSON 视图。
 
 ### 7. VPS 加速中转（Remote）
-- 调用 Windows 内置 `ssh.exe`，支持保存多台 VPS 节点（配置仅保存在本机 `tdl-gui.ini`）、一键配置 SSH 免密公钥、检测远端环境（剩余磁盘/内存/`tdln` 版本）、一键安装远端 `tdln` 与远端扫码/验证码登录。
+- 调用 Windows 内置 `ssh.exe`，支持保存多台 VPS 节点（配置仅保存在本机 `tdl-desktop.ini`）、一键配置 SSH 免密公钥、检测远端环境（剩余磁盘/内存/`tdln` 版本）、一键安装远端 `tdln` 与远端扫码/验证码登录。
 - **两段落盘模式（推荐）**：阶段 1 在 VPS 全速拉取 Telegram 文件 → 阶段 2 通过加密 SSH 隧道（免开防火墙端口）+ 一次性 Bearer 鉴权 HTTP Range 服务，由内置 **C# 多线程分块下载器（最高 32 线程）**满速拉回本地 → 字节数校验一致后可选自动删除 VPS 临时文件。
 - **零落盘流式模式 / VPS 零落盘边下边播**：通过 SSH 隧道映射远端 `tdln dl --serve`，**0 占用 VPS 磁盘**即可直拉超大文件或用本地播放器流畅播放。
 
@@ -47,8 +47,8 @@
    ```powershell
    irm https://raw.githubusercontent.com/beautifulrem/tdl-next/main/scripts/install.ps1 | iex
    ```
-   （也可将 `tdln.exe` 与 `TDL下载工具.exe` 放在同一目录；若仅有旧版 `tdl.exe` 亦兼容基础下载。）
-2. 运行 `TDL下载工具.exe`：
+   （也可将 `tdln.exe` 与 `TDL-Desktop.exe` 放在同一目录；若仅有旧版 `tdl.exe` 亦兼容基础下载。）
+2. 运行 `TDL-Desktop.exe`：
    - 首次使用切换到「账号与体检」登录 Telegram；
    - 在「下载中心」粘贴链接、在「会话浏览」勾选媒体，或在「VPS 中转」配置海外 VPS 加速拉取。
 
@@ -70,7 +70,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -OutputDir "F:\Program File
 
 - [build.ps1](build.ps1) — 调用系统 `csc.exe` 编译全部 `src/*.cs` 为单文件可执行程序
 - `src/Models.cs` — 数据模型（含 `AppSettings` / `VpsProfile`）、JSON 工具与格式化/路径安全工具
-- `src/ConfigAndHistory.cs` — `tdl-gui.ini` 配置（向下兼容旧版）与 `tdl-gui-history.json` 历史持久化
+- `src/ConfigAndHistory.cs` — `tdl-desktop.ini` 配置（自动兼容迁移旧版 `tdl-gui.ini`）与 `tdl-desktop-history.json` 历史持久化
 - `src/EngineAdapter.cs` — `tdln.exe` / `tdl.exe` 双引擎探测、命令构建、代理测速与 JSON/Serve HTML 解析
 - `src/ProgressParser.cs` — `tdln --progress-jsonl` 结构化进度/限流解析 + 旧版 `tdl` 正则兼容解析
 - `src/VpsRelayEngine.cs` — SSH 隧道、远端环境探测、一次性 Bearer+Range 微服务与多线程分块拉取器

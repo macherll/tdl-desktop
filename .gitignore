@@ -4,6 +4,8 @@
 *.pdb
 
 # Local user configs & runtime logs
+tdl-desktop.ini
+tdl-desktop-history.json
 tdl-gui.ini
 tdl-gui-history.json
 dist/

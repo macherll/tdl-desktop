@@ -1,4 +1,4 @@
-# TDL-Next 下载工具 (`tdl-gui`) 项目交接与开发指南
+# TDL Desktop (`tdl-desktop`) 项目交接与开发指南
 
 > 本文档面向**使用者**与 **AI 编程助手**：回家拉取仓库后，只需阅读本文件即可完整了解「本次改了什么」「怎么用」「工程约束与踩坑备忘」以及「后续还能改什么」。
 
@@ -6,13 +6,13 @@
 
 ## 一、本次改了什么（升级全览）
 
-原项目为单文件 `src/TdlGui.cs`（仅封装旧版 Go `iyear/tdl` 的基础下载）。本次参考 [beautifulrem/tdl-next](https://github.com/beautifulrem/tdl-next)（Rust 重写版 `tdln.exe`）完成全面重构，拆分为 **12 个零依赖 C# 源文件**，仍由 Windows 自带 `.NET Framework 4.x` `csc.exe` 一键编译为单文件 `TDL下载工具.exe`（约 186 KB）。
+原项目为单文件 `src/TdlGui.cs`（仅封装旧版 Go `iyear/tdl` 的基础下载）。本次参考 [beautifulrem/tdl-next](https://github.com/beautifulrem/tdl-next)（Rust 重写版 `tdln.exe`）完成全面重构并正式命名为 **TDL Desktop**，拆分为 **12 个零依赖 C# 源文件**，仍由 Windows 自带 `.NET Framework 4.x` `csc.exe` 一键编译为单文件 `TDL-Desktop.exe`（约 186 KB）。
 
 ### 1. 架构拆分（`src/` 12 个文件）
 | 文件 | 职责 |
 | --- | --- |
 | `src/Models.cs` | 全部数据模型（`AppSettings`、`VpsProfile`、`DownloadTaskRow`、`PreviewResult`、`HistoryRecord`、`ChatDialogItem`、`AccountItem`、`ServeMediaItem`）、内置 `JavaScriptSerializer` JSON 工具、代理链接规范化（`tg://socks` → `socks5://`）、媒体分类、受保护频道链接生成、Windows 文件名非法字符清理 |
-| `src/ConfigAndHistory.cs` | 向下兼容旧版 `tdl-gui.ini` 配置读写（新增多代理预设、速度档位、分块大小、延迟、深色模式、多 VPS 节点）+ `tdl-gui-history.json`（保留最近 200 条） |
+| `src/ConfigAndHistory.cs` | 读写 `tdl-desktop.ini`（自动兼容旧版 `tdl-gui.ini`）与 `tdl-desktop-history.json`（保留最近 200 条） |
 | `src/EngineAdapter.cs` | 双引擎自动探测（优先 `tdln.exe`，兼容回退旧版 `tdl.exe`）、CLI 参数构建、`--dry-run` / `chat ls` / `chat export` / `account ls` / `dl --serve` 解析、代理 TCP 延迟测速 |
 | `src/ProgressParser.cs` | 双进度解析器：`tdln --progress-jsonl`（stderr 实时分块/线程/速度/ETA/FloodWait 限流事件 + stdout 单文件与汇总 JSON）+ 旧版 `tdl` 正则兼容 |
 | `src/VpsRelayEngine.cs` | VPS 中转核心：调用 Windows 内置 `ssh.exe`、远端环境探测（架构/磁盘/内存/`tdln`/`python3`）、一次性 `127.0.0.1` + Bearer 鉴权 Python 3 HTTP Range 微服务、C# 原生多线程分块 HTTP Range 拉取器（校验字节数 + 自动清理远端） |
@@ -43,7 +43,7 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\build.ps1
    ```
-   产物在 `dist\TDL下载工具.exe`（可拷贝到任意目录独立运行）。
+   产物在 `dist\TDL-Desktop.exe`（可拷贝到任意目录独立运行）。
 
 ### 2. 日常使用流程
 1. **首次登录 Telegram**：打开程序 → 切到 **「账号与体检」** → 点「扫码登录 (-T qr)」或「验证码登录 (-T code)」或「导入 Desktop (tdata)」。可点「运行全面体检 (doctor)」查看账号所在 **Home DC**、代理连通与 SQLite WAL 状态。
@@ -54,7 +54,7 @@
 3. **下载禁止转发/保存的频道内容**：
    - 切到 **「会话浏览 (Chats)」** → 点「加载会话列表」→ 选中目标受保护频道/群组 → 选择拉取模式（最近 N 条 / 消息 ID 区间 / 时间范围 / 全部历史）→ 点「加载媒体」→ 按类型（视频/图片/压缩包等）筛选勾选 → 点「下载勾选媒体」或「串流播放 (`--serve`)」或「复制勾选链接」。
 4. **VPS 中转极速下载（推荐配合海外 CN2 GIA VPS）**：
-   - 切到 **「VPS 中转 (Remote)」** → 填入 VPS 备注、IP、SSH 端口（如 `22`）、用户（如 `root`）并点「保存」（仅保存在本机 `tdl-gui.ini`，不会进 Git）。
+   - 切到 **「VPS 中转 (Remote)」** → 填入 VPS 备注、IP、SSH 端口（如 `22`）、用户（如 `root`）并点「保存」（仅保存在本机 `tdl-desktop.ini`，不会进 Git）。
    - 首次初始化按顺序点 3 个按钮：
      1. **「一键配免密公钥」**（在弹出终端输入一次 VPS 密码，看到 `DONE_KEY_SETUP` 即可关闭，之后全自动免密）
      2. **「安装远端 tdln」**（自动安装 Rust 版 `tdln`，适合 512MB~768MB 小内存）
@@ -88,7 +88,7 @@
    - 给 `cmd.exe /k` 传递交互式 `ssh` 命令时，远端命令尽量**避免双引号**（例如用 `export PATH=$HOME/.local/bin:/usr/local/bin:$PATH`），防止 `cmd.exe` 破坏引号配对。
    - 从 Linux VPS 拉回文件写盘时，务必用 `FormatUtil.SanitizeWindowsFileName(...)` 清理 Windows 非法文件名字符。
 5. **敏感信息保护**：
-   - `tdl-gui.ini`、`tdl-gui-history.json`、`dist/` 均已在 `.gitignore` 中忽略；严禁将个人 VPS IP、代理账号、Token 或 Session 写进源码。
+   - `tdl-desktop.ini`、`tdl-desktop-history.json`、`tdl-gui.ini`、`tdl-gui-history.json`、`dist/` 均已在 `.gitignore` 中忽略；严禁将个人 VPS IP、代理账号、Token 或 Session 写进源码。
 
 ---
 
@@ -109,4 +109,4 @@
 8. **批量重命名模板可视化选择**：除了「保持原文件名」，提供常用 `--template` 预设（如 `按频道/日期分目录`、`消息ID_原文件名`）避免同名文件覆盖。
 
 ### P3 — 发布与运维
-9. **GitHub Actions 自动编译 Release**：添加 `.github/workflows/release.yml`，打 Tag 时自动用 `windows-latest` 上的 `csc.exe` 编译并发布 `TDL下载工具.exe` 到 GitHub Releases，不用每次手动传二进制。
+9. **GitHub Actions 自动编译 Release**：添加 `.github/workflows/release.yml`，打 Tag 时自动用 `windows-latest` 上的 `csc.exe` 编译并发布 `TDL-Desktop.exe` 到 GitHub Releases，不用每次手动传二进制。

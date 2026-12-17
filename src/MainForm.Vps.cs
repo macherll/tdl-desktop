@@ -68,7 +68,7 @@ namespace TdlGui
             page.Controls.Add(root);
 
             // 1. VPS Config & Ops Card
-            var grpCfg = CreateCard("VPS 节点配置与一键运维", "仅存本机 tdl-gui.ini · 全程走加密 SSH 隧道，免开防火墙端口");
+            var grpCfg = CreateCard("VPS 节点配置与一键运维", "仅存本机 tdl-desktop.ini · 全程走加密 SSH 隧道，免开防火墙端口");
             var cfgGrid = new TableLayoutPanel();
             cfgGrid.Dock = DockStyle.Fill;
             cfgGrid.ColumnCount = 1;

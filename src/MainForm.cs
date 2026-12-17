@@ -141,11 +141,13 @@ namespace TdlGui
         public MainForm()
         {
             _baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            _configPath = Path.Combine(_baseDir, "tdl-gui.ini");
-            _historyPath = Path.Combine(_baseDir, "tdl-gui-history.json");
+            _configPath = Path.Combine(_baseDir, "tdl-desktop.ini");
+            _historyPath = Path.Combine(_baseDir, "tdl-desktop-history.json");
 
-            _settings = ConfigStore.Load(_configPath);
-            _history = HistoryStore.Load(_historyPath);
+            string legacyIni = Path.Combine(_baseDir, "tdl-gui.ini");
+            string legacyHist = Path.Combine(_baseDir, "tdl-gui-history.json");
+            _settings = ConfigStore.Load(File.Exists(_configPath) ? _configPath : legacyIni);
+            _history = HistoryStore.Load(File.Exists(_historyPath) ? _historyPath : legacyHist);
             UiTheme.SetDarkMode(_settings.DarkMode);
 
             InitializeUi();
@@ -159,7 +161,7 @@ namespace TdlGui
 
         private void InitializeUi()
         {
-            this.Text = "TDL-Next 下载工具";
+            this.Text = "TDL Desktop";
             this.AutoScaleMode = AutoScaleMode.None;
             this.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular);
             this.Size = Dpi.ClampToScreen(1120, 830);
@@ -204,7 +206,7 @@ namespace TdlGui
             leftFlow.Controls.Add(_logoBadge);
 
             var lblBrand = new Label();
-            lblBrand.Text = "TDL-Next";
+            lblBrand.Text = "TDL Desktop";
             lblBrand.AutoSize = true;
             lblBrand.Font = new Font(this.Font.FontFamily, 12f, FontStyle.Bold);
             lblBrand.Margin = Dpi.Pad(0, 4, 12, 0);
