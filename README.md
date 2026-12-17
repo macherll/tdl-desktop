@@ -9,7 +9,7 @@
 ### 1. 现代桌面视觉与双主题（Fluent Light / Slate Dark）
 - **浅色 / 深色一键切换**：右上角实时全界面换肤并记忆偏好，Windows 11 下自动通过 DWM 联动沉浸式标题栏色彩。
 - **高颜值原生控件**：自绘圆角微阴影卡片、无边框分段导航栏、抗锯齿圆角按钮、自绘表头/斑马纹/复选框表格、渐变圆角进度条与彩色胶囊状态徽章。
-- **双引擎自动识别**：优先探测 `tdln.exe`（兼容旧版 `tdl.exe`），顶部集成当前账号命名空间（`-n`）切换与一键启动原生全屏 TUI（`tdln tui`）。
+- **双引擎自动识别与一键更新**：优先探测 `tdln.exe`（兼容旧版 `tdl.exe`），顶部集成当前账号命名空间（`-n`）切换、一键检查/校验更新引擎（`tdln update`）与一键启动原生全屏 TUI（`tdln tui`）。
 
 ### 2. 下载中心（Downloads）
 - **多代理节点预设与测速**：支持保存多个代理节点快速切换（方便按账号 DC 切换近地区节点）、粘贴 `tg://socks?...` / `https://t.me/socks?...` 自动转为 `socks5://`、一键 TCP 连通性延迟测试。
@@ -36,10 +36,14 @@
 - **多账号命名空间**：`tdln account ls --json` 管理多账号，一键切换命名空间、发起**扫码登录 (`-T qr`)**、**验证码登录 (`-T code`)**、**导入 Desktop `tdata` (`-T desktop`)** 与登出。
 - **环境体检（`tdln doctor --json`）**：一键检测代理连通性、SQLite WAL 完整性、密钥库、NTP 时钟偏移与 DC 拓扑，附完整 JSON 视图。
 
-### 7. VPS 加速中转（Remote）
-- 调用 Windows 内置 `ssh.exe`，支持保存多台 VPS 节点（配置仅保存在本机 `tdl-desktop.ini`）、一键配置 SSH 免密公钥、检测远端环境（剩余磁盘/内存/`tdln` 版本）、一键安装远端 `tdln` 与远端扫码/验证码登录。
-- **两段落盘模式（推荐）**：阶段 1 在 VPS 全速拉取 Telegram 文件 → 阶段 2 通过加密 SSH 隧道（免开防火墙端口）+ 一次性 Bearer 鉴权 HTTP Range 服务，由内置 **C# 多线程分块下载器（最高 32 线程）**满速拉回本地 → 字节数校验一致后可选自动删除 VPS 临时文件。
+### 7. VPS 加速中转与流水线下载（Remote）
+- 调用 Windows 内置 `ssh.exe`，支持保存多台 VPS 节点（配置仅保存在本机 `tdl-desktop.ini`）、一键配置 SSH 免密公钥、检测远端环境（剩余磁盘/内存/`tdln` 版本）、一键安装/更新远端 `tdln` 与远端扫码/验证码登录。
+- **流水线回传模式（边下边传·推荐）**：通过加密 SSH 隧道（免开防火墙端口）+ 一次性 Bearer 鉴权 HTTP Range 微服务，采用 4 链接滑窗批处理 + 2 并发回传工作线程，**VPS 每下完一个文件即刻多线程 Range 回传本机**，支持 1 MiB 块级断点续传（`.part`/`.part.map`）、同名防覆盖与 **SHA-256 端到端校验**，校验一致后立即删除 VPS 临时文件释放硬盘。
 - **零落盘流式模式 / VPS 零落盘边下边播**：通过 SSH 隧道映射远端 `tdln dl --serve`，**0 占用 VPS 磁盘**即可直拉超大文件或用本地播放器流畅播放。
+
+### 8. 持久化任务队列与失败自动重试（Queue）
+- **跨重启持久化队列**：本地下载与 VPS 中转任务统一持久化至 `%LOCALAPPDATA%\TDL-Desktop\queue.json`（含单实例锁与原子落盘），支持随时加入队列、暂停/继续/取消/置顶/清理，软件关闭或重启后自动恢复中断任务。
+- **智能退避自动重试**：自动区分瞬时网络故障（`timeout` / `connection reset` / 429 / 5xx / SSH 255 / SHA-256 校验失败）、`FLOOD_WAIT`（按账号维度持久化冷却倒计时）、磁盘满/Session 失效（自动暂停防止死循环）与永久错误，支持 5s → 15s → 30s → 60s → 120s 阶梯退避及可配置最大重试次数（0~10）。
 
 ## 使用方法
 
@@ -73,11 +77,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -OutputDir "F:\Program File
 - `src/ConfigAndHistory.cs` — `tdl-desktop.ini` 配置（自动兼容迁移旧版 `tdl-gui.ini`）与 `tdl-desktop-history.json` 历史持久化
 - `src/EngineAdapter.cs` — `tdln.exe` / `tdl.exe` 双引擎探测、命令构建、代理测速与 JSON/Serve HTML 解析
 - `src/ProgressParser.cs` — `tdln --progress-jsonl` 结构化进度/限流解析 + 旧版 `tdl` 正则兼容解析
-- `src/VpsRelayEngine.cs` — SSH 隧道、远端环境探测、一次性 Bearer+Range 微服务与多线程分块拉取器
+- `src/VpsRelayEngine.cs` — SSH 隧道、远端环境探测、一次性 Bearer+Range+SHA-256 校验微服务与远端目录清理
+- `src/RelayTransfer.cs` — 原子落盘（`MoveFileEx`）、1 MiB 块级断点续传多线程 HTTP Range 拉取器、SHA-256 校验与校验删远端
+- `src/DownloadQueue.cs` — 持久化任务队列引擎（本地/VPS 双通道、按账号 `FLOOD_WAIT` 冷却、错误分类与阶梯退避自动重试）
 - `src/ModernTheme.cs` — Fluent Light / Slate Dark 双主题引擎、Win32 DWM 标题栏与圆角卡片/按钮/导航栏控件
 - `src/CustomControls.cs` — 高 DPI 缩放器、`ModernListView` / `ProgressListView`、`--dry-run` 预览与 `tdata` 导入弹窗
 - `src/MainForm.cs` — 主窗体、顶栏、导航栏与「下载中心」页面
 - `src/MainForm.Chats.cs` — 「会话浏览」页面
 - `src/MainForm.Serve.cs` — 「边下边播」页面
 - `src/MainForm.HistoryAndAdmin.cs` — 「传输历史」与「账号与体检」页面
-- `src/MainForm.Vps.cs` — 「VPS 中转 (Remote)」页面
+- `src/MainForm.Vps.cs` — 「VPS 中转 (Remote)」页面（含 `RelayPump` 流水线边下边传与零落盘流式拉取）
+- `src/MainForm.Queue.cs` — 「任务队列」页面（暂停/继续/取消/置顶/重试管理与后台自动调度）

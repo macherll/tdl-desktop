@@ -40,9 +40,11 @@ namespace TdlGui
         private AppLogoBadge _logoBadge;
         private StatusPillLabel _enginePill;
         private ModernButton _btnSelectEngine;
+        private ModernButton _btnUpdateEngine;
         private ComboBox _cmbNamespace;
         private ModernButton _btnLaunchTui;
         private ModernButton _btnToggleTheme;
+        private bool _updatingEngine = false;
         private NavTabBar _navBar;
         private Panel _pageHost;
         private readonly List<Panel> _pages = new List<Panel>();
@@ -244,6 +246,11 @@ namespace TdlGui
             _btnSelectEngine.Click += OnSelectEngineClick;
             rightFlow.Controls.Add(_btnSelectEngine);
 
+            _btnUpdateEngine = CreateSecondaryButton("更新引擎", 80);
+            _btnUpdateEngine.Margin = Dpi.Pad(0, 2, 6, 2);
+            _btnUpdateEngine.Click += OnUpdateEngineClick;
+            rightFlow.Controls.Add(_btnUpdateEngine);
+
             _btnLaunchTui = CreateSecondaryButton("原生 TUI", 80);
             _btnLaunchTui.Margin = Dpi.Pad(0, 2, 6, 2);
             _btnLaunchTui.Click += OnLaunchTuiClick;
@@ -271,6 +278,7 @@ namespace TdlGui
             _navBar.AddTab("传输历史");
             _navBar.AddTab("账号与体检");
             _navBar.AddTab("VPS 中转 (Remote)");
+            _navBar.AddTab("任务队列");
             _navBar.SelectedIndexChanged += delegate { SwitchPage(_navBar.SelectedIndex); };
             shell.Controls.Add(_navBar, 0, 1);
 
@@ -304,6 +312,10 @@ namespace TdlGui
             var pageVps = CreatePagePanel();
             BuildVpsTab(pageVps);
             AddPage(pageVps);
+
+            var pageQueue = CreatePagePanel();
+            BuildQueuePage(pageQueue);
+            AddPage(pageQueue);
 
             SwitchPage(0);
             this.FormClosing += OnFormClosing;
@@ -714,6 +726,11 @@ namespace TdlGui
             _uiRefreshTimer.Interval = 180;
             _uiRefreshTimer.Tick += delegate
             {
+                if (DateTime.UtcNow >= _nextDispatch)
+                {
+                    _nextDispatch = DateTime.UtcNow.AddMilliseconds(750);
+                    PumpQueue();
+                }
                 if (_tasksDirty)
                 {
                     _tasksDirty = false;
@@ -777,6 +794,124 @@ namespace TdlGui
                     RefreshEngineDetection(true);
                 }
             }
+        }
+
+        private void OnUpdateEngineClick(object sender, EventArgs e)
+        {
+            if (_updatingEngine) return;
+            if (_isRunning || _serveRunning)
+            {
+                MessageBox.Show(this, "当前有本地下载或边下边播任务正在使用引擎，请先停止后再更新。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            SaveSettingsFromUi();
+            if (!_engine.IsAvailable || !_engine.IsTdln)
+            {
+                var ans = MessageBox.Show(this,
+                    "当前未检测到 tdln.exe (tdl-next)。\r\n是否打开 PowerShell 自动安装最新版 tdln？",
+                    "安装 tdln 引擎", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (ans == DialogResult.Yes)
+                {
+                    string psCmd = "irm https://raw.githubusercontent.com/beautifulrem/tdl-next/main/scripts/install.ps1 | iex";
+                    string proxy = FormatUtil.NormalizeProxyInput(_settings.Proxy);
+                    if (!string.IsNullOrEmpty(proxy) &&
+                        (proxy.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || proxy.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        string pq = proxy.Replace("'", "''");
+                        psCmd = string.Format("$env:HTTP_PROXY='{0}'; $env:HTTPS_PROXY='{0}'; {1}", pq, psCmd);
+                    }
+                    try
+                    {
+                        Process.Start("powershell.exe", "-NoExit -ExecutionPolicy Bypass -Command \"" + psCmd.Replace("\"", "\\\"") + "\"");
+                        AppendLog("[引擎安装] 已启动 PowerShell 安装最新版 tdln，完成后可重启或点「选择引擎」刷新。");
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, "启动 PowerShell 失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+                return;
+            }
+
+            _updatingEngine = true;
+            _btnUpdateEngine.Enabled = false;
+            _btnUpdateEngine.Text = "检查中...";
+            string enginePath = _engine.Path;
+            string checkArgs = EngineAdapter.BuildUpdateArgs(_settings, true, false);
+            AppendLog("[引擎更新] 正在检查 tdln 新版本...");
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var res = EngineAdapter.RunCapture(enginePath, checkArgs, _baseDir, 30000);
+                var info = EngineAdapter.ParseUpdateCheckResult(res);
+                SafeUi(delegate
+                {
+                    if (!info.Success)
+                    {
+                        _updatingEngine = false;
+                        _btnUpdateEngine.Text = "更新引擎";
+                        _btnUpdateEngine.Enabled = !_isRunning && !_serveRunning;
+                        AppendLog("[引擎更新] 检查失败：" + info.Error);
+                        MessageBox.Show(this, "检查引擎更新失败：\r\n" + info.Error, "检查更新失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    if (!info.UpdateAvailable)
+                    {
+                        _updatingEngine = false;
+                        _btnUpdateEngine.Text = "更新引擎";
+                        _btnUpdateEngine.Enabled = !_isRunning && !_serveRunning;
+                        string msg = string.Format("当前引擎 tdln v{0} 已是最新版本（最新 Release：v{1}）。", info.CurrentVersion, info.LatestVersion);
+                        AppendLog("[引擎更新] " + msg);
+                        MessageBox.Show(this, msg, "已是最新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+
+                    string prompt = string.Format("发现新版本 tdln v{0}（当前 v{1}，安装包 {2}）。\r\n\r\n是否立即下载校验并更新？",
+                        info.LatestVersion, info.CurrentVersion, info.AssetName);
+                    if (MessageBox.Show(this, prompt, "发现引擎新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        _updatingEngine = false;
+                        _btnUpdateEngine.Text = "更新引擎";
+                        _btnUpdateEngine.Enabled = !_isRunning && !_serveRunning;
+                        return;
+                    }
+                    if (_isRunning || _serveRunning)
+                    {
+                        _updatingEngine = false;
+                        _btnUpdateEngine.Text = "更新引擎";
+                        _btnUpdateEngine.Enabled = false;
+                        MessageBox.Show(this, "检测到下载或串流任务已开始，已取消本次更新。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+
+                    _btnUpdateEngine.Text = "更新中...";
+                    string applyArgs = EngineAdapter.BuildUpdateArgs(_settings, false, true);
+                    AppendLog("[引擎更新] 开始下载并校验更新 tdln v" + info.LatestVersion + "...");
+
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        var applyRes = EngineAdapter.RunCapture(enginePath, applyArgs, _baseDir, 180000);
+                        SafeUi(delegate
+                        {
+                            _updatingEngine = false;
+                            _btnUpdateEngine.Text = "更新引擎";
+                            _btnUpdateEngine.Enabled = !_isRunning && !_serveRunning;
+                            if (applyRes.ExitCode == 0)
+                            {
+                                RefreshEngineDetection(true);
+                                AppendLog("[引擎更新] 更新完成：" + (applyRes.StdOut ?? "").Trim());
+                                MessageBox.Show(this, "tdln 引擎已更新至 v" + info.LatestVersion + "！", "更新成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            }
+                            else
+                            {
+                                string err = EngineAdapter.ExtractErrorText(applyRes);
+                                AppendLog("[引擎更新失败] " + err);
+                                MessageBox.Show(this, "更新引擎失败：\r\n" + err, "更新失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            }
+                        });
+                    });
+                });
+            });
         }
 
         private void OnLaunchTuiClick(object sender, EventArgs e)
@@ -927,7 +1062,6 @@ namespace TdlGui
 
         public void StartDownload(bool continueResume, bool restart, List<string> overrideUrls, List<string> overrideFiles)
         {
-            if (_isRunning) return;
             if (!_engine.IsAvailable)
             {
                 MessageBox.Show("未找到 tdln.exe 或 tdl.exe，请先点击顶部「选择引擎」或安装 tdl-next。", "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -956,28 +1090,57 @@ namespace TdlGui
             SaveSettingsFromUi();
             if (urls.Count > 0 || files.Count > 0)
             {
+                try
+                {
+                    for (int i = 0; i < files.Count; i++)
+                    {
+                        if (!_tempFilesToClean.Contains(files[i])) continue;
+                        string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TDL-Desktop", "sources");
+                        Directory.CreateDirectory(cache);
+                        string text = File.ReadAllText(files[i]);
+                        string source = Path.Combine(cache, VpsRelayEngine.Key(text) + ".json");
+                        VpsRelayEngine.SaveAtomic(source, text);
+                        files[i] = source;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("无法保存续传清单：" + ex.Message);
+                    return;
+                }
                 var combined = new List<string>();
                 combined.AddRange(urls);
                 combined.AddRange(files);
                 _settings.LastUrls = string.Join(Environment.NewLine, combined.ToArray());
+                if (overrideFiles != null && overrideFiles.Count > 0) _txtUrls.Text = _settings.LastUrls;
                 ConfigStore.Save(_configPath, _settings);
             }
 
-            string dir = string.IsNullOrEmpty(_settings.DownloadDir) ? @"F:\Downloads" : _settings.DownloadDir.Trim();
-            try { if (!Directory.Exists(dir)) Directory.CreateDirectory(dir); } catch { }
+            EnqueueDownload(urls, files, continueResume, restart, null);
+        }
 
-            string args = EngineAdapter.BuildDownloadArgs(_engine.Kind, _settings, urls, files, continueResume, restart, false);
-
+        private void StartLocalWorker(QueueItem job)
+        {
+            var options = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<AppSettings>(JsonUtil.Serialize(job.Options));
+            options.Proxy = _settings.Proxy;
+            if (!File.Exists(options.BinaryPath)) throw new FileNotFoundException("未找到已选引擎，请恢复原路径后重试");
+            foreach (var file in job.Files) if (!File.Exists(file)) throw new FileNotFoundException("下载清单不存在：" + file);
+            var kind = EngineAdapter.InferKindFromPath(options.BinaryPath);
+            bool continueResume = job.Resume || (job.Recover && kind == EngineKind.Tdln);
+            bool restart = job.Restart && !job.Recover;
+            if (!string.IsNullOrWhiteSpace(options.DownloadDir)) Directory.CreateDirectory(options.DownloadDir);
+            string args = EngineAdapter.BuildDownloadArgs(kind, options, job.Urls, job.Files, continueResume, restart, false);
+            _localErrors = "";
             _stopRequested = false;
-            _tracker = new ProgressTracker(_engine.Kind);
+            _tracker = new ProgressTracker(kind);
             _lvTasks.Items.Clear();
             SetRunningState(true);
             UpdateStatus(continueResume ? "正在断点续传..." : (restart ? "正在重新下载..." : "正在连接 Telegram..."), Color.FromArgb(34, 158, 217));
             _lblSummary.Text = "已完成：0 个";
-            AppendLog(string.Format("[开始] {0} {1}", Path.GetFileName(_engine.Path), args));
+            AppendLog(string.Format("[开始] {0} {1}", Path.GetFileName(options.BinaryPath), job.Label));
 
             var psi = new ProcessStartInfo();
-            psi.FileName = _engine.Path;
+            psi.FileName = options.BinaryPath;
             psi.Arguments = args;
             psi.WorkingDirectory = _baseDir;
             psi.UseShellExecute = false;
@@ -987,7 +1150,7 @@ namespace TdlGui
             psi.StandardOutputEncoding = Encoding.UTF8;
             psi.StandardErrorEncoding = Encoding.UTF8;
             psi.EnvironmentVariables["NO_COLOR"] = "1";
-            if (!_engine.IsTdln)
+            if (kind != EngineKind.Tdln)
             {
                 psi.EnvironmentVariables["TDL_DISABLE_PROGRESS_PS"] = "true";
             }
@@ -996,24 +1159,28 @@ namespace TdlGui
             {
                 var p = new Process();
                 p.StartInfo = psi;
-                p.EnableRaisingEvents = true;
-                p.Exited += OnDownloadProcessExited;
-
-                lock (_dlProcLock) { _dlProc = p; }
                 p.Start();
-
-                StartStreamReader(p.StandardOutput, false);
-                StartStreamReader(p.StandardError, true);
+                lock (_dlProcLock) { _dlProc = p; }
+                Thread stdout = StartStreamReader(p.StandardOutput, false);
+                Thread stderr = StartStreamReader(p.StandardError, true);
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { p.WaitForExit(); stdout.Join(); stderr.Join(); }
+                    catch (Exception ex) { AppendLog("[进程收尾] " + ex.Message); }
+                    OnDownloadProcessExited(p, EventArgs.Empty);
+                });
             }
             catch (Exception ex)
             {
+                KillDownloadProcess();
                 SetRunningState(false);
                 AppendLog("[错误] 启动下载进程失败：" + ex.Message);
                 UpdateStatus("启动失败", Color.FromArgb(220, 76, 70));
+                throw;
             }
         }
 
-        private void StartStreamReader(StreamReader reader, bool isErr)
+        private Thread StartStreamReader(StreamReader reader, bool isErr)
         {
             var th = new Thread(delegate()
             {
@@ -1047,10 +1214,11 @@ namespace TdlGui
                         HandleDownloadOutputLine(sb.ToString(), isErr);
                     }
                 }
-                catch { }
+                catch (Exception ex) { AppendLog("[读取进度] " + ex.Message); }
             });
             th.IsBackground = true;
             th.Start();
+            return th;
         }
 
         private void HandleDownloadOutputLine(string rawLine, bool isErr)
@@ -1061,6 +1229,11 @@ namespace TdlGui
             lock (_tracker)
             {
                 logMsg = _tracker.ProcessLine(rawLine, isErr, out uiChanged);
+                if (isErr && !string.IsNullOrWhiteSpace(logMsg))
+                {
+                    _localErrors += " " + logMsg;
+                    if (_localErrors.Length > 2048) _localErrors = _localErrors.Substring(_localErrors.Length - 2048);
+                }
             }
             if (!string.IsNullOrEmpty(logMsg))
             {
@@ -1220,15 +1393,20 @@ namespace TdlGui
                     RefreshHistoryListUi();
                 }
 
+                bool success = !_stopRequested && code == 0 && (_tracker == null || _tracker.Summary.FailedRecords.Count == 0);
+                string error = _tracker != null && _tracker.Summary.FailedMessages.Count > 0
+                    ? string.Join(" | ", _tracker.Summary.FailedMessages.ToArray()) : _localErrors.Trim();
+                string destination = _activeLocal == null ? "" : _activeLocal.Options.DownloadDir;
+                FinishQueue(_activeLocal, success, string.IsNullOrEmpty(error) ? "引擎退出码 " + code : error);
                 if (_stopRequested)
                 {
-                    UpdateStatus("已手动停止（分块进度已保存）", Color.FromArgb(180, 120, 20));
-                    AppendLog("[停止] 已中止下载。点击「断点续传」可从已落盘分块继续。");
+                    UpdateStatus("已停止，可尝试从已保存的分块续传", Color.FromArgb(180, 120, 20));
+                    AppendLog("[停止] 已中止下载。可在「任务队列」继续已暂停任务。");
                 }
-                else if (code == 0)
+                else if (success)
                 {
                     UpdateStatus("下载完成", Color.FromArgb(16, 142, 72));
-                    AppendLog("[完成] 全部下载任务已完成！保存在：" + _txtDir.Text.Trim());
+                    AppendLog("[完成] 全部下载任务已完成！保存在：" + destination);
                 }
                 else
                 {
@@ -1255,8 +1433,7 @@ namespace TdlGui
 
         private void OnStopClick(object sender, EventArgs e)
         {
-            _stopRequested = true;
-            KillDownloadProcess();
+            PauseActive(_activeLocal);
         }
 
         private void KillDownloadProcess()
@@ -1286,37 +1463,13 @@ namespace TdlGui
         private void SetRunningState(bool running)
         {
             _isRunning = running;
-            _btnStart.Enabled = !running;
+            _btnStart.Text = running ? "加入队列" : "开始下载";
             _btnContinue.Enabled = !running;
             _btnRestart.Enabled = !running && _engine.IsTdln;
             _btnPreview.Enabled = !running && _engine.IsTdln;
             _btnStop.Enabled = running;
             _btnSelectEngine.Enabled = !running;
-            _cmbNamespace.Enabled = !running;
-            _txtUrls.ReadOnly = running;
-            _txtDir.ReadOnly = running;
-            _cmbProxy.Enabled = !running;
-            _btnSaveProxy.Enabled = !running;
-            _btnRemoveProxy.Enabled = !running;
-            _btnTestProxy.Enabled = !running;
-            _cmbSpeedPreset.Enabled = !running;
-            _numThreads.Enabled = !running;
-            _numLimit.Enabled = !running;
-            _numPool.Enabled = !running;
-            _cmbChunkSize.Enabled = !running;
-            _cmbDelay.Enabled = !running;
-            _chkGroup.Enabled = !running;
-            _chkSkipSame.Enabled = !running;
-            _chkKeepOrigName.Enabled = !running;
-            _chkTakeout.Enabled = !running;
-            _chkOverwrite.Enabled = !running;
-            _chkRewriteExt.Enabled = !running;
-            _chkDesc.Enabled = !running;
-            _txtIncludeExt.ReadOnly = running;
-            _txtExcludeExt.ReadOnly = running;
-            _txtMimeFilter.ReadOnly = running;
-            _numMinSizeMb.Enabled = !running;
-            _numMaxSizeMb.Enabled = !running;
+            if (_btnUpdateEngine != null) _btnUpdateEngine.Enabled = !running && !_serveRunning && !_updatingEngine;
         }
 
         private void OnWatchClipChanged(object sender, EventArgs e)
@@ -1712,15 +1865,17 @@ namespace TdlGui
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
+            _exiting = true;
             SaveSettingsFromUi();
             if (_isRunning || _serveRunning || _vpsRunning)
             {
                 var res = MessageBox.Show(
-                    "当前仍有下载、边下边播或 VPS 中转任务在运行，关闭窗口会中止它们。确定要退出吗？",
+                    "当前仍有下载、边下边播或 VPS 中转任务在运行，关闭将中断当前传输，未完成的队列任务会在下次启动时恢复。确定退出吗？",
                     "确认退出", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                 if (res != DialogResult.Yes)
                 {
                     e.Cancel = true;
+                    _exiting = false;
                     return;
                 }
                 _stopRequested = true;

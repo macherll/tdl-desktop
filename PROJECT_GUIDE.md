@@ -6,29 +6,33 @@
 
 ## 一、本次改了什么（升级全览）
 
-原项目为单文件 `src/TdlGui.cs`（仅封装旧版 Go `iyear/tdl` 的基础下载）。本次参考 [beautifulrem/tdl-next](https://github.com/beautifulrem/tdl-next)（Rust 重写版 `tdln.exe`）完成全面重构并正式命名为 **TDL Desktop**，拆分为 **12 个零依赖 C# 源文件**，仍由 Windows 自带 `.NET Framework 4.x` `csc.exe` 一键编译为单文件 `TDL-Desktop.exe`（约 186 KB）。
+原项目为单文件 `src/TdlGui.cs`（仅封装旧版 Go `iyear/tdl` 的基础下载）。本次参考 [beautifulrem/tdl-next](https://github.com/beautifulrem/tdl-next)（Rust 重写版 `tdln.exe`）完成全面重构并正式命名为 **TDL Desktop**，拆分为 **15 个零依赖 C# 源文件**，仍由 Windows 自带 `.NET Framework 4.x` `csc.exe` 一键编译为单文件 `TDL-Desktop.exe`。
 
-### 1. 架构拆分（`src/` 12 个文件）
+### 1. 架构拆分（`src/` 15 个文件）
 | 文件 | 职责 |
 | --- | --- |
 | `src/Models.cs` | 全部数据模型（`AppSettings`、`VpsProfile`、`DownloadTaskRow`、`PreviewResult`、`HistoryRecord`、`ChatDialogItem`、`AccountItem`、`ServeMediaItem`）、内置 `JavaScriptSerializer` JSON 工具、代理链接规范化（`tg://socks` → `socks5://`）、媒体分类、受保护频道链接生成、Windows 文件名非法字符清理 |
-| `src/ConfigAndHistory.cs` | 读写 `tdl-desktop.ini`（自动兼容旧版 `tdl-gui.ini`）与 `tdl-desktop-history.json`（保留最近 200 条） |
+| `src/ConfigAndHistory.cs` | 原子读写 `tdl-desktop.ini`（自动兼容旧版 `tdl-gui.ini`）与 `tdl-desktop-history.json`（保留最近 200 条） |
 | `src/EngineAdapter.cs` | 双引擎自动探测（优先 `tdln.exe`，兼容回退旧版 `tdl.exe`）、CLI 参数构建、`--dry-run` / `chat ls` / `chat export` / `account ls` / `dl --serve` 解析、代理 TCP 延迟测速 |
 | `src/ProgressParser.cs` | 双进度解析器：`tdln --progress-jsonl`（stderr 实时分块/线程/速度/ETA/FloodWait 限流事件 + stdout 单文件与汇总 JSON）+ 旧版 `tdl` 正则兼容 |
-| `src/VpsRelayEngine.cs` | VPS 中转核心：调用 Windows 内置 `ssh.exe`、远端环境探测（架构/磁盘/内存/`tdln`/`python3`）、一次性 `127.0.0.1` + Bearer 鉴权 Python 3 HTTP Range 微服务、C# 原生多线程分块 HTTP Range 拉取器（校验字节数 + 自动清理远端） |
+| `src/VpsRelayEngine.cs` | VPS 中转核心：调用 Windows 内置 `ssh.exe`、远端环境探测（架构/磁盘/内存/`tdln`/`python3`）、一次性 `127.0.0.1` + Bearer 鉴权 + SHA-256 校验 Python 3 HTTP Range 微服务与远端空目录清理 |
+| `src/RelayTransfer.cs` | 原子保存（`MoveFileEx`）、1 MiB 块级断点续传（`.part`/`.part.map`）多线程 HTTP Range 拉取器、SHA-256 端到端校验、同名安全发布与校验一致删远端 |
+| `src/DownloadQueue.cs` | 持久化任务队列引擎（`%LOCALAPPDATA%\TDL-Desktop\queue.json`）：本地/VPS 双通道独立调度、重启中断恢复、按账号 `FLOOD_WAIT` 冷却、错误分类与阶梯退避自动重试（5/15/30/60/120s） |
 | `src/ModernTheme.cs` | Fluent Light / Slate Dark 双主题配色系统、Windows 11 DWM 沉浸式标题栏、自绘圆角微阴影卡片 `CardPanel`、抗锯齿圆角按钮 `ModernButton`、无边框分段导航栏 `NavTabBar`、矢量纸飞机徽标与状态胶囊 |
 | `src/CustomControls.cs` | 高 DPI 缩放器 `Dpi`（100%~200% 适配）、自绘现代列表 `ModernListView` / `ProgressListView`（渐变进度条 + 彩色状态胶囊 + 自绘圆角复选框）、`PreviewDialog`（`--dry-run` 勾选弹窗）、`DesktopImportDialog`（`tdata` 导入弹窗） |
-| `src/MainForm.cs` | 主窗体、顶栏（引擎徽章 / `-n` 命名空间 / 原生 TUI / 深浅色切换）、6 页导航宿主与 **Tab 1「下载中心」** |
+| `src/MainForm.cs` | 主窗体、顶栏（引擎徽章 / `-n` 命名空间 / 一键更新引擎 / 原生 TUI / 深浅色切换）、7 页导航宿主与 **Tab 1「下载中心」** |
 | `src/MainForm.Chats.cs` | **Tab 2「会话浏览 (Chats)」**（受保护频道免链接拉取、4 种导出范围、按类型筛选、勾选下载/串流/复制链接/导出 JSON） |
 | `src/MainForm.Serve.cs` | **Tab 3「边下边播 (Serve)」**（`127.0.0.1` + Bearer Token 串流、一键拉起 `mpv`/`PotPlayer`） |
 | `src/MainForm.HistoryAndAdmin.cs` | **Tab 4「传输历史」** 与 **Tab 5「账号与体检 (Accounts & Doctor)」** |
-| `src/MainForm.Vps.cs` | **Tab 6「VPS 中转 (Remote)」**（多节点管理、一键免密/装 `tdln`/登录、两段落盘回传 + 自动删远端、零落盘流式直拉/边下边播） |
+| `src/MainForm.Vps.cs` | **Tab 6「VPS 中转 (Remote)」**（多节点管理、一键免密/装 `tdln`/登录、`RelayPump` 边下边传流水线回传 + 校验即刻删远端、零落盘流式直拉/边下边播） |
+| `src/MainForm.Queue.cs` | **Tab 7「任务队列」**（跨重启持久化队列、单实例锁、继续/暂停/取消/置顶/重试失败/清理已结束、最大重试次数配置） |
 
 ### 2. 核心新增能力清单
 - **现代双主题 UI**：浅色 Fluent Light / 深色 Slate Dark 实时切换，高 DPI（150% 实测）零裁切。
 - **下载加速调优**：一键速度档位（`普通满速` / `Premium 满速` / `批量防限流` / `自定义`）、`-s 524288`（512 KiB 最大分块）、`--delay`、多代理节点预设 + `tg://socks` 自动解析 + 一键 TCP 测连通。
 - **禁止转发/保存（受保护频道）下载**：`tdln` 天然绕过客户端 `noforwards` 限制；在「会话浏览」里无需去官方客户端复制链接，即可按 `最近 N 条` / `消息 ID 区间` / `时间范围` / `全部历史` 拉取受保护频道媒体并按视频/图片/压缩包/音频/文档筛选下载。
-- **VPS 中转加速（适配小内存/小硬盘 CN2 GIA VPS）**：支持两段落盘回传（下完校验一致自动删 VPS 临时文件）和零落盘流式直拉/边下边播，全程加密 SSH 隧道无需开公网防火墙端口。
+- **VPS 流水线中转（适配小内存/小硬盘 CN2 GIA VPS）**：支持 **流水线回传（边下边传）**（4 链接滑窗 + 2 并发回传线程 + 1 MiB 块级断点续传 + SHA-256 校验一致即刻删除 VPS 文件）和 **零落盘流式直拉/边下边播**，全程加密 SSH 隧道无需开公网防火墙端口。
+- **持久化任务队列 & 失败自动重试**：所有本地与 VPS 下载任务均持久化到 `queue.json`，关闭软件或重启电脑后自动恢复；网络波动按 5/15/30/60/120s 退避自动重试，`FLOOD_WAIT` 按账号冷却，磁盘满/登录失效自动暂停。
 
 ---
 
@@ -57,12 +61,15 @@
    - 切到 **「VPS 中转 (Remote)」** → 填入 VPS 备注、IP、SSH 端口（如 `22`）、用户（如 `root`）并点「保存」（仅保存在本机 `tdl-desktop.ini`，不会进 Git）。
    - 首次初始化按顺序点 3 个按钮：
      1. **「一键配免密公钥」**（在弹出终端输入一次 VPS 密码，看到 `DONE_KEY_SETUP` 即可关闭，之后全自动免密）
-     2. **「安装远端 tdln」**（自动安装 Rust 版 `tdln`，适合 512MB~768MB 小内存）
+     2. **「安装/更新 tdln」**（未装自动安装 Rust 版 `tdln`，已装执行 `tdln update --yes` 校验升级，适合 512MB~768MB 小内存）
      3. **「远端扫码登录」**（或「远端验证码登录」）
    - 点「检测 VPS 环境」确认显示盘余、内存、`tdln` 版本与 `py3✓`。
    - 选模式并开下：
-     - **两段落盘（稳定推荐）**：勾选「下完删VPS临时文件」，TG→VPS 全速下载完成后，通过加密 SSH 隧道 + 8/16 线程 HTTP Range 自动拉回本地保存目录，校验字节数一致后自动删掉 VPS 文件。
+     - **流水线回传（边下边传·推荐）**：勾选「下完删VPS临时文件」，TG→VPS 采用 4 链接滑窗下载，每完成一个文件立刻通过加密 SSH 隧道 + 8/16 线程 HTTP Range 并行拉回本地（支持 1 MiB 块级断点续传），SHA-256 校验一致后立即删掉 VPS 文件，大幅减少等待时间和硬盘占用。
      - **零落盘流式 / VPS 零落盘边下边播**：不占 VPS 硬盘，适合 10GB 级别超大文件或直接用 `mpv`/`PotPlayer` 看视频。
+5. **任务队列与自动重试**：
+   - 下载中继续点「加入队列」即可排队；切到 **「任务队列」** 可随时暂停、继续、取消、置顶、调整最大重试次数（默认 5 次）或清理已结束任务。
+   - 关闭软件或重启电脑后再次打开，未完成的本地/VPS 任务会自动恢复；遇到网络波动按 5/15/30/60/120 秒自动退避重试。
 
 ---
 
@@ -99,8 +106,8 @@
 ### P1 — 下载提速与队列体验（实用度最高）
 1. **多账号并行分发下载**：勾选「账号与体检」里的多个已登录命名空间（`-n acc1,acc2`），批量下载链接自动轮询分发到多个并发 `tdln` 进程，直接把单账号限流天花板翻倍。
 2. **VPS 端直接支持「导出 JSON / 会话浏览」与一键发到 VPS 中转**：在「会话浏览 (Chats)」勾选完受保护频道的媒体后，除了本地下载，新增一个 **「用 VPS 中转下载勾选项」** 按钮（把导出的临时 JSON 自动传到 VPS 用 `tdln dl -f` 跑，适合受保护大视频全速拖回）。
-3. **VPS 回传支持「导出直链给 IDM / Aria2」 & 断点续传 `.part`**：如果本机装了 IDM/Aria2，可以在 VPS 阶段 2 保持隧道并一键呼起 IDM/Aria2，或让内置 C# 多线程拉取器支持中断后基于 `.part` 续传。
-4. **下载队列管理 & 失败一键重试**：在「下载中心」任务表右键菜单增加「重试失败项」「打开所在文件夹」「复制源链接」「移入回收站」。
+3. **VPS 回传支持「导出直链给 IDM / Aria2」**：如果本机装了 IDM/Aria2，可以在 VPS 隧道保持期间一键呼起外部下载器拉取（内置 C# 多线程拉取器已支持 1 MiB 块级 `.part` 断点续传与 SHA-256 校验）。
+4. **下载中心右键菜单增强**：在「下载中心」任务表右键菜单增加「打开所在文件夹」「复制源链接」「移入回收站」（持久化任务队列与失败自动重试已在 Tab 7「任务队列」实现）。
 
 ### P2 — 可视化与交互打磨
 5. **系统托盘最小化 + 下载完成桌面气泡通知**：大文件后台挂机下载不占任务栏，全部完成或触发长时间限流时右下角通知提醒。

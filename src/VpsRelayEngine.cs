@@ -23,11 +23,11 @@ namespace TdlGui
         public string Error = "";
     }
 
-    public static class VpsRelayEngine
+    public static partial class VpsRelayEngine
     {
         // Minimal Python 3 threaded HTTP server bound strictly to 127.0.0.1 with Bearer auth + HTTP Range (206).
         private const string RemoteRangeServerPy =
-@"import os, sys, urllib.parse
+@"import os, sys, urllib.parse, hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE_DIR = os.path.realpath(sys.argv[1])
@@ -35,6 +35,12 @@ PORT = int(sys.argv[2])
 TOKEN = sys.argv[3]
 
 class H(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    timeout = 30
+    disable_nagle_algorithm = True
+    def handle(self):
+        try: super().handle()
+        except ConnectionError: pass
     def log_message(self, fmt, *args): pass
     def _auth(self):
         return self.headers.get('Authorization') == 'Bearer ' + TOKEN
@@ -51,12 +57,33 @@ class H(BaseHTTPRequestHandler):
         if not os.path.isfile(full):
             return None
         return full
+    def _digest(self, full):
+        sha = hashlib.sha256()
+        with open(full, 'rb') as fp:
+            for chunk in iter(lambda: fp.read(1048576), b''):
+                sha.update(chunk)
+        return sha.hexdigest()
+    def do_DELETE(self):
+        if not self._auth(): self.send_error(401); return
+        full = self._resolve()
+        if not full: self.send_error(404); return
+        before = os.stat(full)
+        if self.headers.get('X-Content-SHA256') != self._digest(full):
+            self.send_error(412); return
+        after = os.stat(full)
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+            self.send_error(412); return
+        os.unlink(full)
+        self.send_response(204)
+        self.end_headers()
     def do_HEAD(self):
         if not self._auth(): self.send_error(401); return
         full = self._resolve()
         if not full: self.send_error(404); return
         sz = os.path.getsize(full)
+        digest = self._digest(full)
         self.send_response(200)
+        self.send_header('X-Content-SHA256', digest)
         self.send_header('Content-Length', str(sz))
         self.send_header('Accept-Ranges', 'bytes')
         self.end_headers()
@@ -92,7 +119,8 @@ class H(BaseHTTPRequestHandler):
             while rem > 0:
                 chunk = fp.read(min(262144, rem))
                 if not chunk: break
-                self.wfile.write(chunk)
+                try: self.wfile.write(chunk)
+                except ConnectionError: return
                 rem -= len(chunk)
 
 srv = ThreadingHTTPServer(('127.0.0.1', PORT), H)
@@ -242,7 +270,7 @@ srv.serve_forever()
             string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(RemoteRangeServerPy));
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "python3 -c \"import base64,sys; exec(base64.b64decode('{0}').decode('utf-8'))\" {1} {2} {3}",
+                "mkdir -p {1} && python3 -c \"import base64,sys; exec(base64.b64decode('{0}').decode('utf-8'))\" {1} {2} {3}",
                 b64,
                 ShellQuote(remoteJobDir),
                 remotePort,
@@ -302,21 +330,6 @@ srv.serve_forever()
             return rep;
         }
 
-        public static bool CleanupRemoteFile(VpsProfile p, string remotePath, out string err)
-        {
-            err = "";
-            string ssh = FindSshExe();
-            if (string.IsNullOrEmpty(ssh) || string.IsNullOrEmpty(remotePath)) return false;
-            string cmd = "rm -f -- " + ShellQuote(remotePath);
-            var r = EngineAdapter.RunCapture(ssh, BuildSshArgs(p, true, 0, 0, cmd), AppDomain.CurrentDomain.BaseDirectory, 12000);
-            if (r.ExitCode != 0)
-            {
-                err = EngineAdapter.ExtractErrorText(r);
-                return false;
-            }
-            return true;
-        }
-
         public static void CleanupRemoteEmptyDir(VpsProfile p, string remoteDir)
         {
             string ssh = FindSshExe();
@@ -325,238 +338,5 @@ srv.serve_forever()
             EngineAdapter.RunCapture(ssh, BuildSshArgs(p, true, 0, 0, cmd), AppDomain.CurrentDomain.BaseDirectory, 8000);
         }
 
-        /// <summary>
-        /// Multi-threaded HTTP Range downloader for pulling files from localhost SSH tunnel
-        /// (never uses system proxy). Writes to .part then renames on byte-size verification.
-        /// </summary>
-        public static void DownloadHttpRangeParallel(
-            string url,
-            string bearerToken,
-            string finalDestPath,
-            long knownTotalBytes,
-            int threads,
-            Func<bool> isCancelled,
-            Action<long, long, double> onProgress)
-        {
-            ServicePointManager.DefaultConnectionLimit = Math.Max(ServicePointManager.DefaultConnectionLimit, 64);
-
-            long totalBytes = knownTotalBytes;
-            bool supportsRanges = false;
-
-            // Probe Content-Length and Accept-Ranges via HEAD
-            try
-            {
-                var head = (HttpWebRequest)WebRequest.Create(url);
-                head.Method = "HEAD";
-                head.Proxy = null;
-                head.Timeout = 15000;
-                if (!string.IsNullOrEmpty(bearerToken))
-                    head.Headers["Authorization"] = "Bearer " + bearerToken;
-                using (var resp = (HttpWebResponse)head.GetResponse())
-                {
-                    if (resp.ContentLength > 0) totalBytes = resp.ContentLength;
-                    string ar = resp.Headers["Accept-Ranges"] ?? "";
-                    supportsRanges = ar.IndexOf("bytes", StringComparison.OrdinalIgnoreCase) >= 0;
-                }
-            }
-            catch
-            {
-                // Some servers may reject HEAD; fallback to single-stream GET if size unknown
-            }
-
-            string dir = Path.GetDirectoryName(finalDestPath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            string partPath = finalDestPath + ".part";
-
-            int workerCount = Math.Max(1, Math.Min(32, threads));
-            if (!supportsRanges || totalBytes < 2 * 1024 * 1024)
-            {
-                workerCount = 1;
-            }
-
-            long downloaded = 0;
-            var sw = Stopwatch.StartNew();
-            DateTime lastReport = DateTime.MinValue;
-            object reportLock = new object();
-
-            Action<int> addBytes = delegate(int delta)
-            {
-                long cur = Interlocked.Add(ref downloaded, delta);
-                lock (reportLock)
-                {
-                    DateTime now = DateTime.UtcNow;
-                    if ((now - lastReport).TotalMilliseconds >= 160 || (totalBytes > 0 && cur >= totalBytes))
-                    {
-                        lastReport = now;
-                        double sec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
-                        if (onProgress != null) onProgress(cur, totalBytes, cur / sec);
-                    }
-                }
-            };
-
-            if (workerCount == 1)
-            {
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.Proxy = null;
-                req.Timeout = 30000;
-                req.ReadWriteTimeout = 30000;
-                if (!string.IsNullOrEmpty(bearerToken))
-                    req.Headers["Authorization"] = "Bearer " + bearerToken;
-                using (var resp = (HttpWebResponse)req.GetResponse())
-                using (var rs = resp.GetResponseStream())
-                using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 262144))
-                {
-                    if (totalBytes <= 0 && resp.ContentLength > 0) totalBytes = resp.ContentLength;
-                    byte[] buf = new byte[131072];
-                    int n;
-                    while ((n = rs.Read(buf, 0, buf.Length)) > 0)
-                    {
-                        if (isCancelled != null && isCancelled()) throw new OperationCanceledException("已取消回传");
-                        fs.Write(buf, 0, n);
-                        addBytes(n);
-                    }
-                }
-            }
-            else
-            {
-                // Pre-allocate .part file
-                using (var fs = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
-                {
-                    fs.SetLength(totalBytes);
-                }
-
-                // Dynamic chunk queue (4 MiB slices so fast connections never idle waiting for slow tail)
-                long chunkSize = 4L * 1024 * 1024;
-                if (totalBytes / chunkSize < workerCount)
-                {
-                    chunkSize = Math.Max(512L * 1024, (totalBytes + workerCount - 1) / workerCount);
-                }
-
-                var slices = new Queue<long[]>();
-                for (long off = 0; off < totalBytes; off += chunkSize)
-                {
-                    long end = Math.Min(totalBytes - 1, off + chunkSize - 1);
-                    slices.Enqueue(new long[] { off, end });
-                }
-
-                object queueLock = new object();
-                Exception firstError = null;
-                var doneEvent = new ManualResetEvent(false);
-                int remainingWorkers = workerCount;
-
-                for (int w = 0; w < workerCount; w++)
-                {
-                    ThreadPool.QueueUserWorkItem(delegate
-                    {
-                        try
-                        {
-                            byte[] buf = new byte[131072];
-                            using (var fs = new FileStream(partPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, 131072))
-                            {
-                                while (true)
-                                {
-                                    if (firstError != null) break;
-                                    if (isCancelled != null && isCancelled()) throw new OperationCanceledException("已取消回传");
-
-                                    long[] slice = null;
-                                    lock (queueLock)
-                                    {
-                                        if (slices.Count > 0) slice = slices.Dequeue();
-                                    }
-                                    if (slice == null) break;
-
-                                    long start = slice[0];
-                                    long end = slice[1];
-                                    long curOffset = start;
-
-                                    int attempt = 0;
-                                    while (curOffset <= end)
-                                    {
-                                        attempt++;
-                                        try
-                                        {
-                                            var req = (HttpWebRequest)WebRequest.Create(url);
-                                            req.Method = "GET";
-                                            req.Proxy = null;
-                                            req.Timeout = 25000;
-                                            req.ReadWriteTimeout = 25000;
-                                            req.AddRange(curOffset, end);
-                                            if (!string.IsNullOrEmpty(bearerToken))
-                                                req.Headers["Authorization"] = "Bearer " + bearerToken;
-
-                                            using (var resp = (HttpWebResponse)req.GetResponse())
-                                            using (var rs = resp.GetResponseStream())
-                                            {
-                                                fs.Seek(curOffset, SeekOrigin.Begin);
-                                                int n;
-                                                while ((n = rs.Read(buf, 0, buf.Length)) > 0)
-                                                {
-                                                    if (isCancelled != null && isCancelled()) throw new OperationCanceledException("已取消回传");
-                                                    long maxAllow = end - curOffset + 1;
-                                                    int toWrite = n > maxAllow ? (int)maxAllow : n;
-                                                    fs.Write(buf, 0, toWrite);
-                                                    curOffset += toWrite;
-                                                    addBytes(toWrite);
-                                                    if (curOffset > end) break;
-                                                }
-                                            }
-                                            if (curOffset <= end)
-                                                throw new IOException("远端提前断开，等待重试");
-                                        }
-                                        catch (OperationCanceledException)
-                                        {
-                                            throw;
-                                        }
-                                        catch
-                                        {
-                                            if (attempt >= 4) throw;
-                                            Thread.Sleep(500 * attempt);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Interlocked.CompareExchange(ref firstError, ex, null);
-                        }
-                        finally
-                        {
-                            if (Interlocked.Decrement(ref remainingWorkers) == 0)
-                            {
-                                doneEvent.Set();
-                            }
-                        }
-                    });
-                }
-
-                doneEvent.WaitOne();
-                doneEvent.Close();
-                if (firstError != null)
-                {
-                    try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
-                    throw firstError;
-                }
-            }
-
-            if (totalBytes > 0)
-            {
-                long actual = new FileInfo(partPath).Length;
-                if (actual != totalBytes)
-                {
-                    throw new IOException(string.Format("文件大小校验失败：期望 {0} 字节，实际 {1} 字节", totalBytes, actual));
-                }
-            }
-
-            if (File.Exists(finalDestPath)) File.Delete(finalDestPath);
-            File.Move(partPath, finalDestPath);
-            if (onProgress != null)
-            {
-                double sec = Math.Max(0.05, sw.Elapsed.TotalSeconds);
-                long finalSize = new FileInfo(finalDestPath).Length;
-                onProgress(finalSize, finalSize, finalSize / sec);
-            }
-        }
     }
 }

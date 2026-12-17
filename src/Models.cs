@@ -16,6 +16,16 @@ namespace TdlGui
         LegacyTdl = 2
     }
 
+    public class EngineUpdateCheckResult
+    {
+        public bool Success;
+        public string CurrentVersion = "";
+        public string LatestVersion = "";
+        public string AssetName = "";
+        public bool UpdateAvailable;
+        public string Error = "";
+    }
+
     public class AppSettings
     {
         public string BinaryPath = "";

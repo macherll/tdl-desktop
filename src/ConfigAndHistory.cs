@@ -58,6 +58,7 @@ namespace TdlGui
                     else if (k == "max_size_mb" && decimal.TryParse(v, NumberStyles.Any, CultureInfo.InvariantCulture, out dv)) cfg.MaxSizeMb = Math.Max(0, dv);
                     else if (k == "serve_port" && int.TryParse(v, out iv)) cfg.ServePort = Clamp(iv, 1024, 65535);
                     else if (k == "player_path") cfg.PlayerPath = v;
+                    else if (k == "last_urls_b64") cfg.LastUrls = Encoding.UTF8.GetString(Convert.FromBase64String(v));
                     else if (k == "last_urls") cfg.LastUrls = v.Replace("\\n", Environment.NewLine);
                     else if (k == "dark_mode" && bool.TryParse(v, out bv)) cfg.DarkMode = bv;
                     else if (k == "active_vps") cfg.ActiveVpsName = v;
@@ -101,11 +102,11 @@ namespace TdlGui
                 lines.Add("max_size_mb=" + cfg.MaxSizeMb.ToString(CultureInfo.InvariantCulture));
                 lines.Add("serve_port=" + cfg.ServePort);
                 lines.Add("player_path=" + (cfg.PlayerPath ?? ""));
-                lines.Add("last_urls=" + (cfg.LastUrls ?? "").Replace("\r\n", "\\n").Replace("\n", "\\n"));
+                lines.Add("last_urls_b64=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(cfg.LastUrls ?? "")));
                 lines.Add("dark_mode=" + cfg.DarkMode);
                 lines.Add("active_vps=" + (cfg.ActiveVpsName ?? ""));
                 lines.Add("vps_profiles_json=" + SerializeVpsProfilesJson(cfg.VpsProfiles));
-                File.WriteAllLines(configPath, lines.ToArray(), Encoding.UTF8);
+                VpsRelayEngine.SaveAtomic(configPath, string.Join(Environment.NewLine, lines.ToArray()) + Environment.NewLine);
             }
             catch { }
         }
@@ -208,7 +209,7 @@ namespace TdlGui
                     records.RemoveRange(MaxRecords, records.Count - MaxRecords);
                 }
                 string json = JsonUtil.Serialize(records);
-                File.WriteAllText(historyPath, json, Encoding.UTF8);
+                VpsRelayEngine.SaveAtomic(historyPath, json);
             }
             catch { }
         }

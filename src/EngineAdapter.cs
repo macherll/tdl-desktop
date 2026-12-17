@@ -739,6 +739,52 @@ namespace TdlGui
                     .Replace("&#x27;", "'");
         }
 
+        public static string BuildUpdateArgs(AppSettings cfg, bool dryRun, bool applyYes)
+        {
+            var sb = new StringBuilder();
+            sb.Append("--no-color");
+            string proxy = cfg != null ? FormatUtil.NormalizeProxyInput(cfg.Proxy) : "";
+            if (!string.IsNullOrEmpty(proxy))
+            {
+                sb.Append(" --proxy ").Append(FormatUtil.QuoteArg(proxy));
+            }
+            sb.Append(" update");
+            if (dryRun)
+            {
+                sb.Append(" --dry-run --json --json-errors");
+            }
+            else if (applyYes)
+            {
+                sb.Append(" --yes --json-errors");
+            }
+            return sb.ToString();
+        }
+
+        public static EngineUpdateCheckResult ParseUpdateCheckResult(CommandResult res)
+        {
+            var result = new EngineUpdateCheckResult();
+            if (res == null)
+            {
+                result.Error = "未收到引擎响应";
+                return result;
+            }
+            string cleanOut = FormatUtil.AnsiRegex.Replace(res.StdOut ?? "", "").Trim();
+            int brace = cleanOut.IndexOf('{');
+            var obj = brace >= 0 ? JsonUtil.ParseObject(cleanOut.Substring(brace)) : null;
+            if (res.ExitCode == 0 && obj != null && obj.ContainsKey("latest_version"))
+            {
+                result.Success = true;
+                result.CurrentVersion = JsonUtil.GetString(obj, "current_version", "").TrimStart('v', 'V');
+                result.LatestVersion = JsonUtil.GetString(obj, "latest_version", "").TrimStart('v', 'V');
+                result.AssetName = JsonUtil.GetString(obj, "asset_name", "");
+                result.UpdateAvailable = JsonUtil.GetBool(obj, "update_available", false);
+                return result;
+            }
+            result.Error = ExtractErrorText(res);
+            if (string.IsNullOrEmpty(result.Error)) result.Error = "无法解析更新检测结果（退出码 " + res.ExitCode + "）";
+            return result;
+        }
+
         public static string ExtractErrorText(CommandResult r)
         {
             if (!string.IsNullOrEmpty(r.ExceptionMessage)) return r.ExceptionMessage;

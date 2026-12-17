@@ -49,6 +49,8 @@ namespace TdlGui
         private volatile bool _vpsRunning = false;
         private volatile bool _vpsStopRequested = false;
         private Process _vpsActiveProc = null;
+        private Process _vpsProducer = null;
+        private RelayPump _vpsActivePump = null;
         private readonly object _vpsProcLock = new object();
         private readonly List<DownloadTaskRow> _vpsTaskRows = new List<DownloadTaskRow>();
         private readonly object _vpsRowsLock = new object();
@@ -147,10 +149,10 @@ namespace TdlGui
 
             r1.Controls.Add(MakeInlineLabel("模式:"));
             _cmbVpsMode = new ComboBox();
-            _cmbVpsMode.Width = Dpi.S(142);
+            _cmbVpsMode.Width = Dpi.S(156);
             _cmbVpsMode.DropDownStyle = ComboBoxStyle.DropDownList;
             _cmbVpsMode.Margin = Dpi.Pad(2, 4, 8, 2);
-            _cmbVpsMode.Items.Add("两段落盘 (稳定推荐)");
+            _cmbVpsMode.Items.Add("流水线回传 (边下边传)");
             _cmbVpsMode.Items.Add("零落盘流式 (0占硬盘)");
             _cmbVpsMode.SelectedIndex = 0;
             r1.Controls.Add(_cmbVpsMode);
@@ -169,7 +171,7 @@ namespace TdlGui
             _btnVpsCheckEnv.Click += OnVpsCheckEnvClick;
             r2.Controls.Add(_btnVpsCheckEnv);
 
-            _btnVpsInstallTdln = CreateSecondaryButton("安装远端 tdln", 104);
+            _btnVpsInstallTdln = CreateSecondaryButton("安装/更新 tdln", 112);
             _btnVpsInstallTdln.Click += OnVpsInstallTdlnClick;
             r2.Controls.Add(_btnVpsInstallTdln);
 
@@ -252,7 +254,7 @@ namespace TdlGui
             root.Controls.Add(grpUrls, 0, 1);
 
             // 3. Real-time VPS Relay Progress Card
-            var grpProg = CreateCard("VPS 中转实时进度", "阶段 1: Telegram → VPS  ·  阶段 2: VPS → 本机多线程 Range 回传");
+            var grpProg = CreateCard("VPS 中转实时进度", "流水线模式: Telegram → VPS 下载完即刻并行 Range 回传并校验清理");
             var progLayout = new TableLayoutPanel();
             progLayout.Dock = DockStyle.Fill;
             progLayout.ColumnCount = 1;
@@ -517,12 +519,12 @@ namespace TdlGui
                 MessageBox.Show("未找到 Windows 内置 ssh.exe。", "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
-            string cmd = "curl -fsSL https://raw.githubusercontent.com/beautifulrem/tdl-next/main/scripts/install.sh | sh && export PATH=$HOME/.local/bin:/usr/local/bin:$PATH && tdln version";
+            string cmd = "export PATH=$HOME/.local/bin:/usr/local/bin:$PATH; if command -v tdln >/dev/null 2>&1; then tdln update --yes && tdln version; else curl -fsSL https://raw.githubusercontent.com/beautifulrem/tdl-next/main/scripts/install.sh | sh && export PATH=$HOME/.local/bin:/usr/local/bin:$PATH && tdln version; fi";
             string sshArgs = VpsRelayEngine.BuildSshArgs(p, false, 0, 0, cmd);
             try
             {
                 Process.Start("cmd.exe", string.Format("/k \"\"{0}\" {1}\"", ssh, sshArgs));
-                AppendLog("[VPS] 已在终端启动远端 tdln 安装脚本。");
+                AppendLog("[VPS] 已在终端启动远端 tdln 安装/更新（已装则执行 tdln update --yes，未装则自动安装）。");
             }
             catch (Exception ex)
             {
@@ -582,7 +584,7 @@ namespace TdlGui
 
         private void StartVpsRelay(bool openInServePlayer)
         {
-            if (_vpsRunning) return;
+            if (_vpsRunning && openInServePlayer) return;
             var p = ReadCurrentVpsProfileFromUi();
             if (string.IsNullOrEmpty(p.Host))
             {
@@ -603,9 +605,17 @@ namespace TdlGui
             }
 
             SaveSettingsFromUi();
-            string localDir = string.IsNullOrEmpty(_settings.DownloadDir) ? @"F:\Downloads" : _settings.DownloadDir.Trim();
-            try { if (!Directory.Exists(localDir)) Directory.CreateDirectory(localDir); } catch { }
+            if (openInServePlayer) StartVpsWorker(p, urls, true, _settings);
+            else EnqueueDownload(urls, new List<string>(), false, false, p);
+        }
 
+        private void StartVpsWorker(VpsProfile p, List<string> urls, bool openInServePlayer, AppSettings options)
+        {
+            string ssh = VpsRelayEngine.FindSshExe();
+            if (string.IsNullOrEmpty(ssh)) throw new FileNotFoundException("未找到 ssh.exe");
+            string localDir = string.IsNullOrWhiteSpace(options.DownloadDir) ? @"F:\Downloads" : options.DownloadDir.Trim();
+            if (!openInServePlayer) Directory.CreateDirectory(localDir);
+            var owner = _activeVps;
             _vpsStopRequested = false;
             SetVpsRunningState(true);
             lock (_vpsRowsLock) { _vpsTaskRows.Clear(); }
@@ -615,103 +625,198 @@ namespace TdlGui
 
             ThreadPool.QueueUserWorkItem(delegate
             {
+                string failure = null;
                 try
                 {
                     if (streamMode)
                     {
-                        RunVpsStreamPipeline(ssh, p, urls, localDir, openInServePlayer);
+                        RunVpsStreamPipeline(ssh, p, urls, localDir, openInServePlayer, options, owner);
                     }
                     else
                     {
-                        RunVpsStagedPipeline(ssh, p, urls, localDir);
+                        RunVpsStagedPipeline(ssh, p, urls, localDir, options, owner);
                     }
                 }
                 catch (OperationCanceledException)
                 {
+                    failure = "已停止";
                     SetVpsStage("已手动停止 VPS 中转任务", UiTheme.Current.Warn);
                     AppendLog("[VPS] 任务已中止。");
                 }
                 catch (Exception ex)
                 {
+                    failure = ex.Message;
+                    for (var cause = ex.InnerException; cause != null; cause = cause.InnerException) failure += " / " + cause.Message;
                     SetVpsStage("中转失败：" + ex.Message, UiTheme.Current.Danger);
                     AppendLog("[VPS 错误] " + ex.Message);
                 }
                 finally
                 {
-                    if (!openInServePlayer)
+                    if (!_vpsTunnelForServe)
                     {
                         KillVpsActiveProc();
-                        SafeUi(delegate { SetVpsRunningState(false); });
+                        SafeUi(delegate {
+                            SetVpsRunningState(false);
+                            FinishQueue(owner, failure == null && !_vpsStopRequested, failure);
+                        });
                     }
                 }
             });
         }
 
-        private void RunVpsStagedPipeline(string ssh, VpsProfile p, List<string> urls, string localDir)
+        public sealed class RelayJob
         {
-            string jobId = "job_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
-            string remoteJobDir = p.RemoteDir.TrimEnd('/') + "/" + jobId;
-            string remoteCmd = VpsRelayEngine.BuildRemoteTdlnDownloadCommand(p, _settings, urls, remoteJobDir);
-            string sshArgs = VpsRelayEngine.BuildSshArgs(p, true, 0, 0, remoteCmd);
+            public string Id;
+            public List<HistoryRecord> Pending = new List<HistoryRecord>();
+            public List<string> Published = new List<string>();
+            public int ExitCode, Next;
+        }
 
-            SetVpsStage("阶段 1/2：Telegram → VPS 全速下载中...", UiTheme.Current.Accent);
-            AppendLog(string.Format("[VPS 阶段1] {0}@{1} 开始从 Telegram 拉取 {2} 条链接 -> {3}", p.User, p.Host, urls.Count, remoteJobDir));
+        // The journal is the authority. Workers only see records after a successful atomic save.
+        internal sealed class RelayPump : IDisposable
+        {
+            readonly System.Collections.Concurrent.BlockingCollection<HistoryRecord> ready =
+                new System.Collections.Concurrent.BlockingCollection<HistoryRecord>(4);
+            readonly CancellationTokenSource cancel = new CancellationTokenSource();
+            readonly RelayJob job;
+            readonly HashSet<string> seen;
+            readonly Action save;
+            readonly Action abort;
+            readonly Thread[] workers = new Thread[2];
+            volatile Exception failure;
+            public bool Failed { get { return failure != null; } }
+            public bool IsCancelled { get { return cancel.IsCancellationRequested; } }
 
-            var tracker = new ProgressTracker(EngineKind.Tdln);
-            int exitCode = RunStreamingSshProcess(ssh, sshArgs, delegate(string line, bool isErr)
+            public RelayPump(RelayJob journal, Action persist, Action stop, Action<HistoryRecord, Action, Func<bool>> pull)
             {
-                bool dirty;
-                string msg;
-                lock (tracker)
+                job = journal;
+                save = persist;
+                abort = stop;
+                seen = new HashSet<string>(job.Published, StringComparer.Ordinal);
+                foreach (var rec in job.Pending) seen.Add(rec.Destination);
+                for (int n = 0; n < workers.Length; ++n)
                 {
-                    msg = tracker.ProcessLine(line, isErr, out dirty);
-                }
-                if (!string.IsNullOrEmpty(msg)) AppendLog("[VPS] " + msg);
-                if (dirty)
-                {
-                    lock (tracker)
-                    lock (_vpsRowsLock)
+                    workers[n] = new Thread(delegate()
                     {
-                        _vpsTaskRows.Clear();
-                        foreach (string id in tracker.TaskOrder)
+                        foreach (var rec in ready.GetConsumingEnumerable())
                         {
-                            if (tracker.Tasks.ContainsKey(id)) _vpsTaskRows.Add(tracker.Tasks[id]);
+                            if (Failed || cancel.IsCancellationRequested) continue;
+                            try
+                            {
+                                pull(rec, delegate
+                                {
+                                    lock (job)
+                                    {
+                                        job.Pending.Remove(rec);
+                                        if (!job.Published.Contains(rec.Destination)) job.Published.Add(rec.Destination);
+                                        save();
+                                    }
+                                }, delegate { return Failed || cancel.IsCancellationRequested; });
+                            }
+                            catch (Exception ex)
+                            {
+                                lock (job) { if (!Failed) failure = ex; }
+                                SignalStop();
+                                abort();
+                            }
                         }
-                    }
-                    _vpsTasksDirty = true;
+                    }) { IsBackground = true };
+                    workers[n].Start();
                 }
-            });
-
-            if (_vpsStopRequested) throw new OperationCanceledException();
-
-            var completed = new List<HistoryRecord>();
-            lock (tracker)
-            {
-                completed.AddRange(tracker.Summary.CompletedRecords);
             }
 
-            if (exitCode != 0 && completed.Count == 0)
+            public void SignalStop()
             {
-                throw new Exception("VPS 端下载失败（退出码 " + exitCode + "），请先检查免密连接与远端 tdln 登录状态。");
+                try { cancel.Cancel(); } catch { }
             }
-            if (completed.Count == 0)
+
+            public void Restore()
             {
-                SetVpsStage("VPS 端完成，没有新文件需要回传本机。", UiTheme.Current.Success);
-                VpsRelayEngine.CleanupRemoteEmptyDir(p, remoteJobDir);
+                HistoryRecord[] old;
+                lock (job) old = job.Pending.ToArray();
+                foreach (var rec in old)
+                {
+                    if (Failed || cancel.IsCancellationRequested) break;
+                    ready.Add(rec, cancel.Token);
+                }
+            }
+
+            public void Offer(HistoryRecord rec)
+            {
+                if (string.IsNullOrEmpty(rec.Destination)) throw new InvalidDataException("远端完成记录缺少路径");
+                if (Failed || cancel.IsCancellationRequested) return;
+                lock (job)
+                {
+                    if (!seen.Add(rec.Destination)) return;
+                    job.Pending.Add(rec);
+                    save();
+                }
+                ready.Add(rec, cancel.Token);
+            }
+
+            public void ParseItem(Dictionary<string, object> item)
+            {
+                if (item == null || !item.ContainsKey("destination") || !item.ContainsKey("task_id")) return;
+                string dest = JsonUtil.GetString(item, "destination", "");
+                if (string.IsNullOrEmpty(dest)) return;
+                Offer(new HistoryRecord
+                {
+                    Destination = dest,
+                    FileName = Path.GetFileName(dest),
+                    TotalBytes = JsonUtil.GetLong(item, "total_bytes", 0)
+                });
+            }
+
+            public void Dispose()
+            {
+                ready.CompleteAdding();
+                foreach (Thread worker in workers) worker.Join();
+                ready.Dispose();
+                cancel.Dispose();
+                if (Failed) throw failure;
+            }
+        }
+
+        private void RunVpsStagedPipeline(string ssh, VpsProfile p, List<string> urls, string localDir, AppSettings options, QueueItem owner)
+        {
+            if (options == null) options = _settings;
+            string ownerId = owner != null ? owner.Id : Guid.NewGuid().ToString("N");
+            bool ownerRecover = owner != null && owner.Recover;
+            string key = VpsRelayEngine.Key(JsonUtil.Serialize(new object[] { p.Host, p.Port, p.User, p.RemoteDir, localDir, options.Namespace, urls, options.Group, options.KeepOrigName, options.RewriteExt }));
+            string cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TDL-Desktop", "relay");
+            Directory.CreateDirectory(cache);
+            string journal = Path.Combine(cache, Guid.ParseExact(ownerId, "N").ToString("N") + ".json");
+            string legacy = Path.Combine(cache, key + ".json");
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 67108864 };
+            bool migrate = !File.Exists(journal) && !ownerRecover && File.Exists(legacy);
+            RelayJob job = migrate || File.Exists(journal)
+                ? serializer.Deserialize<RelayJob>(File.ReadAllText(migrate ? legacy : journal))
+                : new RelayJob { Id = ownerId };
+            if (job.Pending == null) job.Pending = new List<HistoryRecord>();
+            if (job.Published == null) job.Published = new List<string>();
+            if (migrate && job.ExitCode == 0) job.Next = urls.Count;
+            string remoteJobDir = p.RemoteDir.TrimEnd('/') + "/job_" + Guid.ParseExact(job.Id, "N").ToString("N");
+            Action save = delegate { VpsRelayEngine.SaveAtomic(journal, serializer.Serialize(job)); };
+            save();
+            if (migrate) { try { File.Delete(legacy); } catch { } }
+            if (job.Next >= urls.Count && job.Pending.Count == 0)
+            {
+                try { if (File.Exists(journal)) File.Delete(journal); } catch { }
+                SetVpsStage("✓ VPS 流水线完成 · " + job.Published.Count + " 个文件", UiTheme.Current.Success);
                 return;
             }
 
-            // Stage 2: Start one-shot localhost Bearer+Range Python 3 server via SSH -L tunnel
+            // Start one-shot localhost Bearer+Range Python 3 server via SSH -L tunnel first for streaming pull
             int localPort = VpsRelayEngine.AllocateFreeLocalPort();
             int remotePort = 22000 + (Math.Abs(Guid.NewGuid().GetHashCode()) % 20000);
             string token = VpsRelayEngine.GenerateToken(16);
             string pyCmd = VpsRelayEngine.BuildRemoteRangeServerCommand(remoteJobDir, remotePort, token);
             string tunnelArgs = VpsRelayEngine.BuildSshArgs(p, true, localPort, remotePort, pyCmd);
 
-            SetVpsStage(string.Format("阶段 2/2：正在建立 SSH 加密隧道，准备 {0} 线程回传 {1} 个文件...", p.PullThreads, completed.Count), UiTheme.Current.Accent);
-            AppendLog(string.Format("[VPS 阶段2] 启动 SSH 隧道 127.0.0.1:{0} -> VPS:127.0.0.1:{1}", localPort, remotePort));
+            SetVpsStage("正在建立 SSH 隧道，准备边下边传并行回传…", UiTheme.Current.Accent);
+            AppendLog(string.Format("[VPS 流水线] 启动 SSH 隧道 127.0.0.1:{0} -> VPS:127.0.0.1:{1} ({2})", localPort, remotePort, remoteJobDir));
 
-            var readyEvent = new ManualResetEvent(false);
+            int ready = 0;
             string tunnelErr = "";
             var psi = new ProcessStartInfo();
             psi.FileName = ssh;
@@ -729,7 +834,7 @@ namespace TdlGui
             {
                 if (!string.IsNullOrEmpty(ev.Data) && ev.Data.Contains("READY"))
                 {
-                    readyEvent.Set();
+                    Interlocked.Exchange(ref ready, 1);
                 }
             };
             tunnelProc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev)
@@ -737,47 +842,40 @@ namespace TdlGui
                 if (!string.IsNullOrEmpty(ev.Data)) tunnelErr += ev.Data + " ";
             };
 
-            lock (_vpsProcLock) { _vpsActiveProc = tunnelProc; }
-            tunnelProc.Start();
+            lock (_vpsProcLock)
+            {
+                if (_vpsStopRequested) throw new OperationCanceledException();
+                tunnelProc.Start();
+                _vpsActiveProc = tunnelProc;
+            }
             tunnelProc.BeginOutputReadLine();
             tunnelProc.BeginErrorReadLine();
-
-            if (!readyEvent.WaitOne(15000))
+            var watch = Stopwatch.StartNew();
+            while (Interlocked.CompareExchange(ref ready, 0, 0) == 0)
             {
-                readyEvent.Close();
-                KillVpsActiveProc();
-                throw new Exception("远端 HTTP Range 回传服务启动超时（请确认 VPS 已安装 python3）：" + tunnelErr);
+                if (_vpsStopRequested) throw new OperationCanceledException();
+                if (tunnelProc.HasExited || watch.ElapsedMilliseconds >= 15000)
+                {
+                    KillVpsActiveProc();
+                    throw new IOException("远端 HTTP Range 回传服务未就绪（请确认 VPS 已安装 python3）：" + tunnelErr);
+                }
+                Thread.Sleep(100);
             }
-            readyEvent.Close();
 
-            // Prepare stage-2 rows
-            var pullRows = new List<DownloadTaskRow>();
-            foreach (var rec in completed)
+            Action<HistoryRecord, Action, Func<bool>> pull = delegate(HistoryRecord rec, Action published, Func<bool> pumpCancelled)
             {
+                if (_vpsStopRequested || pumpCancelled()) throw new OperationCanceledException();
                 var row = new DownloadTaskRow();
-                row.TaskId = rec.Destination;
+                row.TaskId = "pull:" + rec.Destination;
                 string rawName = string.IsNullOrEmpty(rec.FileName) ? rec.Destination : rec.FileName;
                 row.DisplayName = FormatUtil.SanitizeWindowsFileName(rawName);
                 row.Destination = Path.Combine(localDir, row.DisplayName);
                 row.TotalBytes = rec.TotalBytes;
-                row.State = "queued";
+                row.State = "running";
                 row.TargetWorkers = p.PullThreads;
                 row.ActiveWorkers = p.PullThreads;
-                pullRows.Add(row);
-            }
-            lock (_vpsRowsLock)
-            {
-                _vpsTaskRows.Clear();
-                _vpsTaskRows.AddRange(pullRows);
-            }
-            _vpsTasksDirty = true;
-
-            int pulledCount = 0;
-            for (int i = 0; i < completed.Count; i++)
-            {
-                if (_vpsStopRequested) throw new OperationCanceledException();
-                var rec = completed[i];
-                var row = pullRows[i];
+                row.FallbackEtaText = "回传中";
+                lock (_vpsRowsLock) _vpsTaskRows.Add(row);
 
                 string reqPath = rec.Destination;
                 if (reqPath.StartsWith(remoteJobDir + "/", StringComparison.Ordinal))
@@ -786,18 +884,18 @@ namespace TdlGui
                 }
 
                 string url = string.Format("http://127.0.0.1:{0}/file?f={1}", localPort, Uri.EscapeDataString(reqPath));
-                row.State = "running";
-                SetVpsStage(string.Format("阶段 2/2 ({0}/{1})：正在 {2} 线程回传 {3}", i + 1, completed.Count, p.PullThreads, row.DisplayName), UiTheme.Current.Accent);
+                SetVpsStage("流水线回传中 · " + row.DisplayName, UiTheme.Current.Accent);
                 _vpsTasksDirty = true;
 
                 var sw = Stopwatch.StartNew();
-                VpsRelayEngine.DownloadHttpRangeParallel(
+                string digest = null;
+                row.Destination = VpsRelayEngine.DownloadHttpRangeParallel(
                     url,
                     token,
                     row.Destination,
                     rec.TotalBytes,
                     p.PullThreads,
-                    delegate { return _vpsStopRequested; },
+                    delegate { return _vpsStopRequested || pumpCancelled(); },
                     delegate(long done, long total, double bps)
                     {
                         row.BytesDone = done;
@@ -805,28 +903,29 @@ namespace TdlGui
                         row.BytesPerSec = bps;
                         row.EtaSeconds = (bps > 0 && row.TotalBytes > done) ? ((row.TotalBytes - done) / bps) : 0;
                         _vpsTasksDirty = true;
-                    });
+                    }, delegate(string hash) { digest = hash; });
+                published();
                 sw.Stop();
-
+                row.DisplayName = Path.GetFileName(row.Destination);
+                AppendLog("[SHA-256 一致] " + row.DisplayName + " " + digest);
                 row.State = "completed";
                 row.BytesDone = row.TotalBytes > 0 ? row.TotalBytes : new FileInfo(row.Destination).Length;
-                pulledCount++;
+                row.FallbackEtaText = "回传完成";
 
-                if (p.AutoCleanup)
+                if (p.AutoCleanup && !_vpsStopRequested)
                 {
-                    string cerr;
-                    if (VpsRelayEngine.CleanupRemoteFile(p, rec.Destination, out cerr))
+                    try
                     {
+                        VpsRelayEngine.DeleteVerified(url, token, digest);
                         row.FallbackEtaText = "已清VPS";
                         AppendLog("[VPS 清理] 校验一致，已删除 VPS 临时文件：" + rec.Destination);
                     }
-                    else
+                    catch (Exception ex)
                     {
-                        AppendLog("[VPS 清理警告] " + cerr);
+                        AppendLog("[VPS 清理警告] " + ex.Message);
                     }
                 }
 
-                // Add to global transfer history
                 var hist = new HistoryRecord();
                 hist.Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 hist.Status = "completed";
@@ -841,20 +940,102 @@ namespace TdlGui
                     HistoryStore.Save(_historyPath, _history);
                     RefreshHistoryListUi();
                 });
-                SafeUi(RefreshVpsTasksListUi);
+                _vpsTasksDirty = true;
+            };
+
+            // Drain previous files before restarting the producer, so it cannot overwrite a file in flight.
+            if (job.Pending.Count > 0)
+            {
+                AppendLog(string.Format("[VPS 恢复] 检测到 {0} 个未回传文件，先完成回传再继续下载。", job.Pending.Count));
+                using (var previous = new RelayPump(job, save, KillVpsActiveProc, pull))
+                {
+                    lock (_vpsProcLock) { _vpsActivePump = previous; }
+                    try { previous.Restore(); }
+                    finally { lock (_vpsProcLock) { if (_vpsActivePump == previous) _vpsActivePump = null; } }
+                }
+            }
+
+            using (var pump = new RelayPump(job, save, KillVpsActiveProc, pull))
+            {
+                lock (_vpsProcLock) { _vpsActivePump = pump; }
+                try
+                {
+                    while (job.Next < urls.Count)
+                    {
+                        if (_vpsStopRequested || pump.Failed) throw new OperationCanceledException();
+                        // Admit at most one window ahead of the returns, bounding VPS disk usage.
+                        while (true)
+                        {
+                            if (_vpsStopRequested || pump.Failed) throw new OperationCanceledException();
+                            lock (job) { if (job.Pending.Count < 4) break; }
+                            Thread.Sleep(100);
+                        }
+                        int start = job.Next;
+                        var batch = urls.GetRange(start, Math.Min(4, urls.Count - start));
+                        string folder = remoteJobDir + "/batch_" + start;
+                        string cmd = VpsRelayEngine.BuildRemoteTdlnDownloadCommand(p, options, batch, folder);
+                        var tracker = new ProgressTracker(EngineKind.Tdln);
+                        string error = "";
+                        bool summary = false;
+                        SetVpsStage(string.Format("Telegram → VPS · 链接 {0}–{1}/{2}，下完即刻回传", start + 1, start + batch.Count, urls.Count), UiTheme.Current.Accent);
+                        AppendLog(string.Format("[VPS 流水线] 拉取链接 {0}–{1}/{2} -> {3}", start + 1, start + batch.Count, urls.Count, folder));
+                        int exit = RunStreamingSshProcess(ssh, VpsRelayEngine.BuildSshArgs(p, true, 0, 0, cmd), delegate(string line, bool isErr)
+                        {
+                            bool dirty;
+                            string msg = tracker.ProcessLine(line, isErr, out dirty);
+                            if (!string.IsNullOrEmpty(msg))
+                            {
+                                AppendLog("[VPS] " + msg);
+                                if (isErr) { error += " " + msg; if (error.Length > 4096) error = error.Substring(error.Length - 4096); }
+                            }
+                            if (!isErr)
+                            {
+                                var obj = JsonUtil.ParseObject(FormatUtil.AnsiRegex.Replace(line, "").Trim());
+                                if (obj != null && obj.ContainsKey("completed"))
+                                {
+                                    summary = true;
+                                    foreach (var rec in tracker.Summary.CompletedRecords) pump.Offer(rec);
+                                }
+                                else pump.ParseItem(obj);
+                            }
+                            if (dirty)
+                            {
+                                lock (_vpsRowsLock)
+                                    foreach (var task in tracker.Tasks.Values)
+                                        if (!_vpsTaskRows.Contains(task)) _vpsTaskRows.Add(task);
+                                _vpsTasksDirty = true;
+                            }
+                        });
+                        if (_vpsStopRequested || pump.Failed) throw new OperationCanceledException();
+                        if (exit != 0 || tracker.Summary.FailedRecords.Count > 0 || (!summary && tracker.Tasks.Count == 0))
+                            throw new IOException("远端下载失败，退出码 " + exit + " " + string.Join(" ", tracker.Summary.FailedMessages.ToArray()) + error);
+                        lock (job) { job.Next += batch.Count; save(); }
+                    }
+                }
+                finally
+                {
+                    lock (_vpsProcLock) { if (_vpsActivePump == pump) _vpsActivePump = null; }
+                }
             }
 
             KillVpsActiveProc();
-            if (p.AutoCleanup) VpsRelayEngine.CleanupRemoteEmptyDir(p, remoteJobDir);
-            SetVpsStage(string.Format("✓ VPS 中转完成：已回传 {0} 个文件至 {1}", pulledCount, localDir), UiTheme.Current.Success);
-            AppendLog(string.Format("[VPS 完成] 已回传 {0} 个文件到 {1}", pulledCount, localDir));
+            try { if (File.Exists(journal)) File.Delete(journal); } catch { }
+            if (p.AutoCleanup)
+            {
+                for (int n = 0; n < urls.Count && !_vpsStopRequested; n += 4)
+                    VpsRelayEngine.CleanupRemoteEmptyDir(p, remoteJobDir + "/batch_" + n);
+                if (!_vpsStopRequested) VpsRelayEngine.CleanupRemoteEmptyDir(p, remoteJobDir);
+            }
+            SetVpsStage(string.Format("✓ VPS 流水线完成：已回传 {0} 个文件至 {1}", job.Published.Count, localDir), UiTheme.Current.Success);
+            AppendLog(string.Format("[VPS 完成] 流水线回传完成，共 {0} 个文件到 {1}", job.Published.Count, localDir));
         }
 
-        private void RunVpsStreamPipeline(string ssh, VpsProfile p, List<string> urls, string localDir, bool openInServePlayer)
+        private void RunVpsStreamPipeline(string ssh, VpsProfile p, List<string> urls, string localDir, bool openInServePlayer, AppSettings options, QueueItem owner)
         {
+            if (options == null) options = _settings;
             int localPort = VpsRelayEngine.AllocateFreeLocalPort();
             int remotePort = 22000 + (Math.Abs(Guid.NewGuid().GetHashCode()) % 20000);
-            string remoteCmd = VpsRelayEngine.BuildRemoteTdlnServeCommand(p, _settings, urls, remotePort);
+            string remoteCmd = VpsRelayEngine.BuildRemoteTdlnServeCommand(p, options, urls, remotePort);
             string tunnelArgs = VpsRelayEngine.BuildSshArgs(p, true, localPort, remotePort, remoteCmd);
 
             SetVpsStage("零落盘模式：正在 VPS 启动 --serve 并建立 SSH 隧道...", UiTheme.Current.Accent);
@@ -886,7 +1067,7 @@ namespace TdlGui
                     if (obj != null && obj.ContainsKey("token"))
                     {
                         token = JsonUtil.GetString(obj, "token", "");
-                        readyEvent.Set();
+                        try { readyEvent.Set(); } catch (ObjectDisposedException) { }
                     }
                 }
             };
@@ -895,8 +1076,12 @@ namespace TdlGui
                 if (!string.IsNullOrEmpty(ev.Data)) errText += ev.Data + " ";
             };
 
-            lock (_vpsProcLock) { _vpsActiveProc = proc; }
-            proc.Start();
+            lock (_vpsProcLock)
+            {
+                if (_vpsStopRequested) throw new OperationCanceledException();
+                proc.Start();
+                _vpsActiveProc = proc;
+            }
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
 
@@ -916,6 +1101,7 @@ namespace TdlGui
                 throw new Exception("远端 --serve 未解析到任何可下载/播放媒体。");
             }
 
+            if (_vpsStopRequested) throw new OperationCanceledException();
             if (openInServePlayer)
             {
                 // Hand off live tunneled stream list directly to Serve tab for zero-disk playback
@@ -974,12 +1160,24 @@ namespace TdlGui
                 if (_vpsStopRequested) throw new OperationCanceledException();
                 var it = items[i];
                 var row = pullRows[i];
+                string id = VpsRelayEngine.Key(JsonUtil.Serialize(new object[] { it.Route, it.FileName, it.TotalBytes })) + "|";
+                string saved = owner != null ? owner.StreamDone.Find(entry => entry.StartsWith(id, StringComparison.Ordinal)) : null;
+                if (saved != null && File.Exists(saved.Substring(id.Length)) &&
+                    (it.TotalBytes <= 0 || new FileInfo(saved.Substring(id.Length)).Length == it.TotalBytes))
+                {
+                    row.Destination = saved.Substring(id.Length);
+                    row.DisplayName = Path.GetFileName(row.Destination);
+                    row.State = "completed";
+                    row.BytesDone = new FileInfo(row.Destination).Length;
+                    _vpsTasksDirty = true;
+                    continue;
+                }
                 row.State = "running";
                 SetVpsStage(string.Format("零落盘流式拉取 ({0}/{1})：{2}（0 占 VPS 硬盘）", i + 1, items.Count, row.DisplayName), UiTheme.Current.Accent);
                 _vpsTasksDirty = true;
 
                 var sw = Stopwatch.StartNew();
-                VpsRelayEngine.DownloadHttpRangeParallel(
+                row.Destination = VpsRelayEngine.DownloadHttpRangeParallel(
                     it.FullUrl,
                     token,
                     row.Destination,
@@ -995,9 +1193,24 @@ namespace TdlGui
                         _vpsTasksDirty = true;
                     });
                 sw.Stop();
+                row.DisplayName = Path.GetFileName(row.Destination);
                 row.State = "completed";
                 row.BytesDone = row.TotalBytes > 0 ? row.TotalBytes : new FileInfo(row.Destination).Length;
                 row.FallbackEtaText = "零落盘";
+                if (owner != null && !_exiting && IsHandleCreated && !IsDisposed)
+                {
+                    try
+                    {
+                        Invoke((Action)delegate
+                        {
+                            owner.StreamDone.RemoveAll(entry => entry.StartsWith(id, StringComparison.Ordinal));
+                            owner.StreamDone.Add(id + row.Destination);
+                            if (_queue != null && !_queueBlocked) _queue.Save();
+                        });
+                    }
+                    catch (ObjectDisposedException) { }
+                    catch (InvalidOperationException) { }
+                }
 
                 var hist = new HistoryRecord();
                 hist.Timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
@@ -1034,31 +1247,50 @@ namespace TdlGui
             using (var proc = new Process())
             {
                 proc.StartInfo = psi;
-                proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs ev)
+                Exception failure = null;
+                var gate = new object();
+                Action<string, bool> receive = delegate(string line, bool err)
                 {
-                    if (!string.IsNullOrEmpty(ev.Data)) onLine(ev.Data, false);
+                    if (string.IsNullOrEmpty(line)) return;
+                    lock (gate)
+                    {
+                        if (failure != null) return;
+                        try { onLine(line, err); }
+                        catch (Exception ex) { failure = ex; try { proc.Kill(); } catch { } }
+                    }
                 };
-                proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev)
+                proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs ev) { receive(ev.Data, false); };
+                proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs ev) { receive(ev.Data, true); };
+                lock (_vpsProcLock)
                 {
-                    if (!string.IsNullOrEmpty(ev.Data)) onLine(ev.Data, true);
-                };
-                lock (_vpsProcLock) { _vpsActiveProc = proc; }
-                proc.Start();
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-                proc.WaitForExit();
-                lock (_vpsProcLock) { if (_vpsActiveProc == proc) _vpsActiveProc = null; }
+                    if (_vpsStopRequested || _vpsActiveProc == null) throw new OperationCanceledException();
+                    proc.Start();
+                    _vpsProducer = proc;
+                }
+                try
+                {
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    proc.WaitForExit();
+                    if (failure != null) throw failure;
+                }
+                finally
+                {
+                    lock (_vpsProcLock) { if (_vpsProducer == proc) _vpsProducer = null; }
+                    try { if (!proc.HasExited) proc.Kill(); } catch { }
+                }
                 return proc.ExitCode;
             }
         }
 
         private void OnVpsStopClick(object sender, EventArgs e)
         {
+            if (_activeVps != null) { PauseActive(_activeVps); return; }
             _vpsStopRequested = true;
             bool wasServeTunnel = _vpsTunnelForServe;
             _vpsTunnelForServe = false;
             KillVpsActiveProc();
-            SetVpsRunningState(false);
+            if (wasServeTunnel) SetVpsRunningState(false);
             if (wasServeTunnel)
             {
                 SafeUi(delegate
@@ -1076,6 +1308,15 @@ namespace TdlGui
         {
             lock (_vpsProcLock)
             {
+                if (_vpsActivePump != null)
+                {
+                    _vpsActivePump.SignalStop();
+                }
+                if (_vpsProducer != null)
+                {
+                    try { if (!_vpsProducer.HasExited) _vpsProducer.Kill(); } catch { }
+                    _vpsProducer = null;
+                }
                 if (_vpsActiveProc != null)
                 {
                     try { if (!_vpsActiveProc.HasExited) _vpsActiveProc.Kill(); } catch { }
@@ -1088,7 +1329,7 @@ namespace TdlGui
         {
             _vpsRunning = running;
             if (_btnVpsStart == null) return;
-            _btnVpsStart.Enabled = !running;
+            _btnVpsStart.Text = running ? "加入 VPS 队列" : "开始 VPS 极速下载";
             _btnVpsStreamPlay.Enabled = !running;
             _btnVpsStop.Enabled = running;
             _btnVpsCheckEnv.Enabled = !running;
