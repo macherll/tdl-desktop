@@ -14,12 +14,17 @@ if (-not (Test-Path $OutputDir)) {
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 }
 
-$src = Join-Path $PSScriptRoot "src\TdlGui.cs"
+$srcFiles = Get-ChildItem -Path (Join-Path $PSScriptRoot "src") -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName }
+if (-not $srcFiles -or $srcFiles.Count -eq 0) {
+    throw "未在 src 目录中找到 C# 源文件"
+}
+
 $out = Join-Path $OutputDir $ExeName
 
-Write-Host "Compiling $src -> $out ..."
+Write-Host "Compiling $($srcFiles.Count) source files -> $out ..."
 & $csc /nologo /target:winexe /utf8output /codepage:65001 /optimize+ /out:$out `
-    /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll $src
+    /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll `
+    $srcFiles
 
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed with exit code $LASTEXITCODE"

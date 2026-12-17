@@ -5,10 +5,14 @@
 
 # Local user configs & runtime logs
 tdl-gui.ini
+tdl-gui-history.json
+dist/
 *.log
 *.tmp
 
 # Telegram / tdl local session data (NEVER commit)
 .tdl/
+.tdl-next/
 tdata/
 tdl-export*.json
+tdln-export*.json
