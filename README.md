@@ -2,6 +2,8 @@
 
 基于 [beautifulrem/tdl-next](https://github.com/beautifulrem/tdl-next)（`tdln.exe`，Rust 重写版，向下兼容旧版 [iyear/tdl](https://github.com/iyear/tdl)）打造的现代化 Windows 原生图形界面客户端（纯 C# WinForms + GDI+ / Win32 DWM，**零第三方依赖、单文件 `.exe`、无黑框、原生支持高 DPI 缩放**）。
 
+> 📘 **完整改动说明、上手流程、开发避坑备忘与后续优化清单** 请见：[PROJECT_GUIDE.md](PROJECT_GUIDE.md)。
+
 ## 功能亮点
 
 ### 1. 现代桌面视觉与双主题（Fluent Light / Slate Dark）
