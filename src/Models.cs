@@ -460,6 +460,7 @@ namespace TdlGui
             if (s == "queued" || s == "pending") return "排队中";
             if (s == "running" || s == "downloading" || s == "active") return "下载中";
             if (s == "paused") return "已暂停";
+            if (s == "stopped") return "已停止";
             if (s == "rate_limited" || s == "ratelimited") return "限流等待";
             if (s == "completed" || s == "done") return "已完成";
             if (s == "failed" || s == "error") return "失败";

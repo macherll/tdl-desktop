@@ -124,6 +124,9 @@ namespace TdlGui
 
         private Label _lblStatus;
         private Label _lblSummary;
+        private ModernButton _btnDeleteTask;
+        private ModernButton _btnClearTasks;
+        private ContextMenuStrip _taskMenu;
         private ProgressListView _lvTasks;
         private TextBox _txtLog;
         private Button _btnClearLog;
@@ -353,11 +356,11 @@ namespace TdlGui
             root.Padding = new Padding(0);
             root.ColumnCount = 1;
             root.RowCount = 5;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(126))); // URLs
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(114))); // URLs
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(224))); // Settings + Speed + Filters
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));             // Action Buttons
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 54));          // Task ListView
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 46));          // Log
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 50));          // Task ListView
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 50));          // Log
             page.Controls.Add(root);
 
             // 1. URLs Card
@@ -635,7 +638,7 @@ namespace TdlGui
             root.Controls.Add(actPanel, 0, 2);
 
             // 4. Progress Card with ProgressListView
-            var grpProg = CreateCard("实时传输任务", "tdln 原生 JSONL 结构化进度 · 双击定位本地文件");
+            var grpProg = CreateCard("实时传输任务", "tdln 原生 JSONL 结构化进度 · 双击定位本地文件 · 右键管理/删临时文件");
             var progLayout = new TableLayoutPanel();
             progLayout.Dock = DockStyle.Fill;
             progLayout.ColumnCount = 1;
@@ -643,21 +646,47 @@ namespace TdlGui
             progLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             progLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
+            var statsGrid = new TableLayoutPanel();
+            statsGrid.Dock = DockStyle.Fill;
+            statsGrid.AutoSize = true;
+            statsGrid.ColumnCount = 2;
+            statsGrid.RowCount = 1;
+            statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            statsGrid.Margin = new Padding(0);
+            statsGrid.Padding = Dpi.Pad(0, 0, 0, 4);
+
             var statsRow = MakeFlowRow(true);
-            statsRow.Padding = Dpi.Pad(0, 0, 0, 6);
+            statsRow.Padding = new Padding(0);
 
             _lblStatus = MakeStatLabel("状态：就绪", UiTheme.Current.TextPrimary, true);
             _lblStatus.Tag = "keepcolor";
-            _lblStatus.Margin = Dpi.Pad(0, 2, 20, 2);
+            _lblStatus.Margin = Dpi.Pad(0, 5, 20, 2);
             _lblSummary = MakeStatLabel("已完成：0 个", UiTheme.Current.Success, true);
             _lblSummary.Tag = "success";
-            _lblSummary.Margin = Dpi.Pad(0, 2, 0, 2);
+            _lblSummary.Margin = Dpi.Pad(0, 5, 0, 2);
             statsRow.Controls.Add(_lblStatus);
             statsRow.Controls.Add(_lblSummary);
-            progLayout.Controls.Add(statsRow, 0, 0);
+            statsGrid.Controls.Add(statsRow, 0, 0);
+
+            var taskActFlow = MakeFlowRow(false);
+            taskActFlow.Margin = new Padding(0);
+            _btnDeleteTask = CreateSecondaryButton("删除选中", 78);
+            _btnDeleteTask.Kind = ModernButtonKind.GhostDanger;
+            _btnDeleteTask.Margin = Dpi.Pad(4, 0, 4, 0);
+            _btnDeleteTask.Click += delegate { DeleteSelectedTasks(); };
+            _btnClearTasks = CreateSecondaryButton("清空列表", 78);
+            _btnClearTasks.Margin = Dpi.Pad(0, 0, 0, 0);
+            _btnClearTasks.Click += OnClearTasksClick;
+            taskActFlow.Controls.Add(_btnDeleteTask);
+            taskActFlow.Controls.Add(_btnClearTasks);
+            statsGrid.Controls.Add(taskActFlow, 1, 0);
+
+            progLayout.Controls.Add(statsGrid, 0, 0);
 
             _lvTasks = new ProgressListView();
             _lvTasks.Dock = DockStyle.Fill;
+            _lvTasks.MultiSelect = true;
             _lvTasks.Columns.Add("文件 / 任务", Dpi.S(250));
             _lvTasks.Columns.Add("状态", Dpi.S(96));
             _lvTasks.Columns.Add("进度", Dpi.S(175));
@@ -666,6 +695,15 @@ namespace TdlGui
             _lvTasks.Columns.Add("实时速度", Dpi.S(105));
             _lvTasks.Columns.Add("剩余时间", Dpi.S(95));
             _lvTasks.DoubleClick += OnTaskListDoubleClick;
+            _lvTasks.KeyDown += OnTaskListKeyDown;
+
+            _taskMenu = new ContextMenuStrip();
+            _taskMenu.Items.Add("打开所在文件夹 / 定位文件", null, delegate { OnTaskListDoubleClick(this, EventArgs.Empty); });
+            _taskMenu.Items.Add(new ToolStripSeparator());
+            _taskMenu.Items.Add("删除选中任务...", null, delegate { DeleteSelectedTasks(); });
+            _taskMenu.Items.Add("清空全部列表...", null, OnClearTasksClick);
+            _lvTasks.ContextMenuStrip = _taskMenu;
+
             progLayout.Controls.Add(_lvTasks, 0, 1);
 
             grpProg.Body.Controls.Add(progLayout);
@@ -675,10 +713,11 @@ namespace TdlGui
             var grpLog = CreateCard("运行日志", "引擎命令与实时事件流");
             var logLayout = new TableLayoutPanel();
             logLayout.Dock = DockStyle.Fill;
-            logLayout.ColumnCount = 1;
-            logLayout.RowCount = 2;
+            logLayout.ColumnCount = 2;
+            logLayout.RowCount = 1;
+            logLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            logLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             logLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            logLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(36)));
 
             var logWrap = new Panel();
             logWrap.Dock = DockStyle.Fill;
@@ -699,18 +738,11 @@ namespace TdlGui
             logWrap.Controls.Add(_txtLog);
             logLayout.Controls.Add(logWrap, 0, 0);
 
-            var logBar = new FlowLayoutPanel();
-            logBar.Dock = DockStyle.Fill;
-            logBar.FlowDirection = FlowDirection.RightToLeft;
-            logBar.WrapContents = false;
-            logBar.BackColor = Color.Transparent;
-            logBar.Padding = Dpi.Pad(0, 4, 0, 0);
-            logBar.Margin = new Padding(0);
-
             _btnClearLog = CreateSecondaryButton("清空日志", 78);
+            _btnClearLog.Margin = Dpi.Pad(8, 0, 0, 0);
+            _btnClearLog.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnClearLog.Click += delegate { _txtLog.Clear(); };
-            logBar.Controls.Add(_btnClearLog);
-            logLayout.Controls.Add(logBar, 0, 1);
+            logLayout.Controls.Add(_btnClearLog, 1, 0);
 
             grpLog.Body.Controls.Add(logLayout);
             root.Controls.Add(grpLog, 0, 4);
@@ -1345,6 +1377,10 @@ namespace TdlGui
                         _lvTasks.Items.Add(lvi);
                     }
                 }
+                while (_lvTasks.Items.Count > snapshot.Count)
+                {
+                    _lvTasks.Items.RemoveAt(_lvTasks.Items.Count - 1);
+                }
             }
             finally
             {
@@ -1374,6 +1410,13 @@ namespace TdlGui
             SafeUi(delegate()
             {
                 SetRunningState(false);
+                if (_stopRequested && _tracker != null)
+                {
+                    lock (_tracker)
+                    {
+                        _tracker.MarkActiveStopped();
+                    }
+                }
                 RenderTasksList();
 
                 if (_tracker != null)
@@ -1429,6 +1472,202 @@ namespace TdlGui
             {
                 OnOpenDirClick(sender, e);
             }
+        }
+
+        private void OnTaskListKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Delete && _lvTasks.SelectedItems.Count > 0)
+            {
+                e.Handled = true;
+                DeleteSelectedTasks();
+            }
+        }
+
+        private List<string> FindLocalFilesForTask(DownloadTaskRow task, string downloadDir)
+        {
+            var found = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (task == null) return found;
+
+            if (!string.IsNullOrEmpty(task.Destination))
+            {
+                if (File.Exists(task.Destination) && seen.Add(task.Destination))
+                    found.Add(task.Destination);
+                string tmp = task.Destination + ".tmp";
+                if (File.Exists(tmp) && seen.Add(tmp))
+                    found.Add(tmp);
+            }
+
+            if (!string.IsNullOrEmpty(downloadDir) && Directory.Exists(downloadDir) && !string.IsNullOrEmpty(task.TaskId))
+            {
+                string id = task.TaskId.Trim();
+                int dash = id.IndexOf('-');
+                string prefix = dash > 0 ? id.Substring(0, dash) : id;
+                if (prefix.Length >= 6)
+                {
+                    try
+                    {
+                        string[] matches = Directory.GetFiles(downloadDir, ".tdln." + prefix + "*.part");
+                        foreach (string f in matches)
+                        {
+                            if (seen.Add(f)) found.Add(f);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return found;
+        }
+
+        private void DeleteSelectedTasks()
+        {
+            if (_lvTasks.SelectedItems.Count == 0)
+            {
+                MessageBox.Show(this, "请先在列表中选中要删除的任务。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (_isRunning)
+            {
+                MessageBox.Show(this, "当前正在下载中，请先点击「停止下载」再删除任务。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            var selected = new List<DownloadTaskRow>();
+            foreach (ListViewItem item in _lvTasks.SelectedItems)
+            {
+                var row = item.Tag as DownloadTaskRow;
+                if (row != null) selected.Add(row);
+            }
+            if (selected.Count == 0) return;
+
+            string dir = _txtDir.Text.Trim();
+            var localFiles = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool hasUnfinished = false;
+            foreach (var row in selected)
+            {
+                if (row.State != "completed") hasUnfinished = true;
+                foreach (string f in FindLocalFilesForTask(row, dir))
+                {
+                    if (seen.Add(f)) localFiles.Add(f);
+                }
+            }
+
+            string msg = selected.Count == 1
+                ? string.Format("确定要删除任务「{0}」吗？", selected[0].DisplayName)
+                : string.Format("确定要删除选中的 {0} 个任务吗？", selected.Count);
+
+            bool deleteFilesConfirmed = false;
+            using (var dlg = new DeleteTasksDialog("确认删除任务", msg, localFiles, false))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                deleteFilesConfirmed = dlg.DeleteLocalFiles;
+            }
+
+            if (deleteFilesConfirmed)
+            {
+                foreach (string f in localFiles)
+                {
+                    try
+                    {
+                        if (File.Exists(f))
+                        {
+                            File.Delete(f);
+                            AppendLog("[清理] 已删除本地文件：" + Path.GetFileName(f));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        AppendLog("[警告] 删除本地文件失败：" + Path.GetFileName(f) + " - " + ex.Message);
+                    }
+                }
+                if (hasUnfinished) CancelPausedLocalQueueJob();
+            }
+
+            if (_tracker != null)
+            {
+                lock (_tracker)
+                {
+                    foreach (var row in selected)
+                    {
+                        _tracker.RemoveTask(row.TaskId);
+                    }
+                }
+            }
+            RenderTasksList();
+            if (_lvTasks.Items.Count == 0)
+            {
+                UpdateStatus("就绪", UiTheme.Current.TextPrimary);
+                _lblSummary.Text = "已完成：0 个";
+            }
+        }
+
+        private void OnClearTasksClick(object sender, EventArgs e)
+        {
+            if (_isRunning)
+            {
+                MessageBox.Show(this, "当前正在下载中，请先点击「停止下载」再清空列表。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (_lvTasks.Items.Count == 0) return;
+
+            string dir = _txtDir.Text.Trim();
+            var localFiles = new List<string>();
+            bool hasUnfinished = false;
+            if (_tracker != null)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                lock (_tracker)
+                {
+                    foreach (var kv in _tracker.Tasks)
+                    {
+                        if (kv.Value.State != "completed") hasUnfinished = true;
+                        foreach (string f in FindLocalFilesForTask(kv.Value, dir))
+                        {
+                            if (seen.Add(f)) localFiles.Add(f);
+                        }
+                    }
+                }
+            }
+
+            string msg = string.Format("确定要清空列表中的全部 {0} 个任务吗？", _lvTasks.Items.Count);
+            bool deleteFiles = false;
+            using (var dlg = new DeleteTasksDialog("确认清空列表", msg, localFiles, false))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                deleteFiles = dlg.DeleteLocalFiles;
+            }
+
+            if (deleteFiles)
+            {
+                foreach (string f in localFiles)
+                {
+                    try
+                    {
+                        if (File.Exists(f))
+                        {
+                            File.Delete(f);
+                            AppendLog("[清理] 已删除本地文件：" + Path.GetFileName(f));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        AppendLog("[警告] 删除本地文件失败：" + Path.GetFileName(f) + " - " + ex.Message);
+                    }
+                }
+                if (hasUnfinished) CancelPausedLocalQueueJob();
+            }
+
+            if (_tracker != null)
+            {
+                lock (_tracker)
+                {
+                    _tracker.Reset();
+                }
+            }
+            _lvTasks.Items.Clear();
+            UpdateStatus("就绪", UiTheme.Current.TextPrimary);
+            _lblSummary.Text = "已完成：0 个";
         }
 
         private void OnStopClick(object sender, EventArgs e)

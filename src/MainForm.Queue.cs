@@ -9,7 +9,7 @@ namespace TdlGui
     public partial class MainForm
     {
         private DownloadQueue _queue;
-        private QueueItem _activeLocal, _activeVps;
+        private QueueItem _activeLocal, _activeVps, _lastLocalJob;
         private FileStream _queueLease;
         private ModernListView _queueView;
         private Label _queueInfo;
@@ -171,6 +171,21 @@ namespace TdlGui
             finally { StopQueueWorker(job); RenderQueue(); }
         }
 
+        private void CancelPausedLocalQueueJob()
+        {
+            if (_queue == null || _queueBlocked || _lastLocalJob == null) return;
+            if (_lastLocalJob == _activeLocal) return;
+            if (_lastLocalJob.State != "paused" && _lastLocalJob.State != "failed" && _lastLocalJob.State != "retry") return;
+            try
+            {
+                _queue.Cancel(_lastLocalJob);
+                _queue.ClearFinished();
+                _lastLocalJob = null;
+                RenderQueue();
+            }
+            catch (Exception ex) { BlockQueue(ex); }
+        }
+
         private void PumpQueue()
         {
             if (_queue == null || _queueBlocked || _dispatching || _exiting) return;
@@ -189,7 +204,7 @@ namespace TdlGui
         {
             var job = _queue.Take(remote);
             if (job == null) return;
-            if (remote) _activeVps = job; else _activeLocal = job;
+            if (remote) _activeVps = job; else { _activeLocal = job; _lastLocalJob = job; }
             try
             {
                 if (remote) StartVpsWorker(job.Profile, job.Urls, false, job.Options);

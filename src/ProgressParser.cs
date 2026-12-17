@@ -383,5 +383,38 @@ namespace TdlGui
             }
             return active;
         }
+
+        public void MarkActiveStopped()
+        {
+            foreach (var kv in Tasks)
+            {
+                var row = kv.Value;
+                if (row.State == "running" || row.State == "queued" || row.State == "rate_limited")
+                {
+                    row.State = "stopped";
+                    row.BytesPerSec = 0;
+                    row.EtaSeconds = -1;
+                    row.ActiveWorkers = 0;
+                    row.RateLimitWaitSec = 0;
+                    row.FallbackSpeedText = "";
+                    row.FallbackEtaText = "";
+                }
+            }
+            ActiveRateLimitNotice = "";
+            RecalcOverallSpeed();
+        }
+
+        public bool RemoveTask(string taskId)
+        {
+            if (string.IsNullOrEmpty(taskId)) return false;
+            bool removed = Tasks.Remove(taskId);
+            TaskOrder.Remove(taskId);
+            if (removed)
+            {
+                RecalcOverallSpeed();
+                RecalcDoneCount();
+            }
+            return removed;
+        }
     }
 }

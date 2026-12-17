@@ -620,4 +620,128 @@ namespace TdlGui
             return l;
         }
     }
+
+    /// <summary>
+    /// Modern confirmation dialog for deleting tasks with an option to also delete local files.
+    /// </summary>
+    public class DeleteTasksDialog : Form
+    {
+        private CheckBox _chkDeleteFiles;
+
+        public bool DeleteLocalFiles { get { return _chkDeleteFiles != null && _chkDeleteFiles.Enabled && _chkDeleteFiles.Checked; } }
+
+        public DeleteTasksDialog(string title, string message, List<string> localFiles, bool defaultCheckDelete)
+        {
+            this.Text = string.IsNullOrEmpty(title) ? "确认删除" : title;
+            this.AutoScaleMode = AutoScaleMode.None;
+            this.Font = new Font("Microsoft YaHei UI", 9.25f);
+            bool hasFiles = localFiles != null && localFiles.Count > 0;
+            this.Size = Dpi.ClampToScreen(520, hasFiles ? 310 : 185);
+            this.FormBorderStyle = FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.StartPosition = FormStartPosition.CenterParent;
+
+            var layout = new TableLayoutPanel();
+            layout.Dock = DockStyle.Fill;
+            layout.Padding = Dpi.Pad(16, 14, 16, 12);
+            layout.ColumnCount = 1;
+            layout.RowCount = hasFiles ? 4 : 3;
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if (hasFiles) layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            this.Controls.Add(layout);
+
+            var lblMsg = new Label();
+            lblMsg.Text = message;
+            lblMsg.AutoSize = true;
+            lblMsg.MaximumSize = new Size(Dpi.S(470), 0);
+            lblMsg.Margin = Dpi.Pad(0, 0, 0, 10);
+            lblMsg.Font = new Font(this.Font.FontFamily, 9.5f, FontStyle.Bold);
+            layout.Controls.Add(lblMsg, 0, 0);
+
+            long totalBytes = 0;
+            var fileLines = new List<string>();
+            if (hasFiles)
+            {
+                foreach (string f in localFiles)
+                {
+                    long len = 0;
+                    try { if (File.Exists(f)) len = new FileInfo(f).Length; } catch { }
+                    totalBytes += len;
+                    string name = Path.GetFileName(f);
+                    bool isTemp = name.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase);
+                    fileLines.Add(string.Format("{0} {1}  ({2})", isTemp ? "[未完成]" : "[本地]", name, FormatUtil.FormatBytes(len)));
+                }
+            }
+
+            _chkDeleteFiles = new CheckBox();
+            _chkDeleteFiles.AutoSize = true;
+            _chkDeleteFiles.Margin = Dpi.Pad(0, 2, 0, 8);
+            if (hasFiles)
+            {
+                _chkDeleteFiles.Text = string.Format("同时删除本地文件（共 {0} 个，约 {1}）", localFiles.Count, FormatUtil.FormatBytes(totalBytes));
+                _chkDeleteFiles.Checked = defaultCheckDelete;
+                _chkDeleteFiles.Enabled = true;
+            }
+            else
+            {
+                _chkDeleteFiles.Text = "同时删除本地文件（未检测到关联的本地文件）";
+                _chkDeleteFiles.Checked = false;
+                _chkDeleteFiles.Enabled = false;
+            }
+            layout.Controls.Add(_chkDeleteFiles, 0, 1);
+
+            int footerRow = 2;
+            if (hasFiles)
+            {
+                var txtFiles = new TextBox();
+                txtFiles.Multiline = true;
+                txtFiles.ReadOnly = true;
+                txtFiles.ScrollBars = ScrollBars.Vertical;
+                txtFiles.Dock = DockStyle.Fill;
+                txtFiles.Font = new Font("Consolas", 8.75f);
+                txtFiles.BorderStyle = BorderStyle.FixedSingle;
+                txtFiles.Margin = Dpi.Pad(0, 0, 0, 10);
+                txtFiles.Text = string.Join(Environment.NewLine, fileLines.ToArray());
+                layout.Controls.Add(txtFiles, 0, 2);
+                footerRow = 3;
+            }
+
+            var footer = new FlowLayoutPanel();
+            footer.Dock = DockStyle.Fill;
+            footer.AutoSize = true;
+            footer.FlowDirection = FlowDirection.RightToLeft;
+            footer.WrapContents = false;
+            footer.Margin = new Padding(0);
+            footer.Padding = Dpi.Pad(0, 4, 0, 0);
+
+            int fBtnH = Dpi.MeasureButtonHeight(this.Font, 32);
+            var btnCancel = new ModernButton();
+            btnCancel.Kind = ModernButtonKind.Secondary;
+            btnCancel.Text = "取消";
+            btnCancel.Size = new Size(Dpi.MeasureButtonWidth(btnCancel.Text, this.Font, 80), fBtnH);
+            btnCancel.Margin = Dpi.Pad(8, 2, 0, 2);
+            btnCancel.DialogResult = DialogResult.Cancel;
+
+            var btnOk = new ModernButton();
+            btnOk.Kind = ModernButtonKind.Danger;
+            btnOk.Text = "确认删除";
+            btnOk.Font = new Font(this.Font, FontStyle.Bold);
+            btnOk.Size = new Size(Dpi.MeasureButtonWidth(btnOk.Text, btnOk.Font, 96), fBtnH);
+            btnOk.Margin = Dpi.Pad(0, 2, 0, 2);
+            btnOk.DialogResult = DialogResult.OK;
+
+            footer.Controls.Add(btnCancel);
+            footer.Controls.Add(btnOk);
+            layout.Controls.Add(footer, 0, footerRow);
+
+            this.AcceptButton = btnOk;
+            this.CancelButton = btnCancel;
+            this.HandleCreated += delegate { UiTheme.ApplyWindowTitleBar(this); };
+            UiTheme.ApplyThemeRecursive(this);
+        }
+    }
 }
