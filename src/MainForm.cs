@@ -356,11 +356,11 @@ namespace TdlGui
             root.Padding = new Padding(0);
             root.ColumnCount = 1;
             root.RowCount = 5;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(114))); // URLs
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(112))); // URLs
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(224))); // Settings + Speed + Filters
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));             // Action Buttons
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 50));          // Task ListView
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 50));          // Log
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 58));          // Task ListView
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 42));          // Log
             page.Controls.Add(root);
 
             // 1. URLs Card
@@ -643,57 +643,59 @@ namespace TdlGui
             progLayout.Dock = DockStyle.Fill;
             progLayout.ColumnCount = 1;
             progLayout.RowCount = 2;
-            progLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            progLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, Dpi.S(34)));
             progLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             var statsGrid = new TableLayoutPanel();
             statsGrid.Dock = DockStyle.Fill;
-            statsGrid.AutoSize = true;
-            statsGrid.ColumnCount = 2;
+            statsGrid.ColumnCount = 4;
             statsGrid.RowCount = 1;
+            statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            statsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            statsGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             statsGrid.Margin = new Padding(0);
             statsGrid.Padding = Dpi.Pad(0, 0, 0, 4);
 
-            var statsRow = MakeFlowRow(true);
-            statsRow.Padding = new Padding(0);
-
             _lblStatus = MakeStatLabel("状态：就绪", UiTheme.Current.TextPrimary, true);
             _lblStatus.Tag = "keepcolor";
-            _lblStatus.Margin = Dpi.Pad(0, 5, 20, 2);
+            _lblStatus.Anchor = AnchorStyles.Left;
+            _lblStatus.Margin = Dpi.Pad(0, 0, 18, 0);
             _lblSummary = MakeStatLabel("已完成：0 个", UiTheme.Current.Success, true);
             _lblSummary.Tag = "success";
-            _lblSummary.Margin = Dpi.Pad(0, 5, 0, 2);
-            statsRow.Controls.Add(_lblStatus);
-            statsRow.Controls.Add(_lblSummary);
-            statsGrid.Controls.Add(statsRow, 0, 0);
+            _lblSummary.Anchor = AnchorStyles.Left;
+            _lblSummary.AutoEllipsis = true;
+            _lblSummary.Margin = Dpi.Pad(0, 0, 8, 0);
 
-            var taskActFlow = MakeFlowRow(false);
-            taskActFlow.Margin = new Padding(0);
             _btnDeleteTask = CreateSecondaryButton("删除选中", 78);
             _btnDeleteTask.Kind = ModernButtonKind.GhostDanger;
+            _btnDeleteTask.Anchor = AnchorStyles.Right;
             _btnDeleteTask.Margin = Dpi.Pad(4, 0, 4, 0);
             _btnDeleteTask.Click += delegate { DeleteSelectedTasks(); };
+
             _btnClearTasks = CreateSecondaryButton("清空列表", 78);
-            _btnClearTasks.Margin = Dpi.Pad(0, 0, 0, 0);
+            _btnClearTasks.Anchor = AnchorStyles.Right;
+            _btnClearTasks.Margin = new Padding(0);
             _btnClearTasks.Click += OnClearTasksClick;
-            taskActFlow.Controls.Add(_btnDeleteTask);
-            taskActFlow.Controls.Add(_btnClearTasks);
-            statsGrid.Controls.Add(taskActFlow, 1, 0);
+
+            statsGrid.Controls.Add(_lblStatus, 0, 0);
+            statsGrid.Controls.Add(_lblSummary, 1, 0);
+            statsGrid.Controls.Add(_btnDeleteTask, 2, 0);
+            statsGrid.Controls.Add(_btnClearTasks, 3, 0);
 
             progLayout.Controls.Add(statsGrid, 0, 0);
 
             _lvTasks = new ProgressListView();
             _lvTasks.Dock = DockStyle.Fill;
             _lvTasks.MultiSelect = true;
-            _lvTasks.Columns.Add("文件 / 任务", Dpi.S(250));
-            _lvTasks.Columns.Add("状态", Dpi.S(96));
-            _lvTasks.Columns.Add("进度", Dpi.S(175));
-            _lvTasks.Columns.Add("已下 / 总大小", Dpi.S(155));
-            _lvTasks.Columns.Add("分块 / 线程", Dpi.S(115));
-            _lvTasks.Columns.Add("实时速度", Dpi.S(105));
-            _lvTasks.Columns.Add("剩余时间", Dpi.S(95));
+            _lvTasks.Columns.Add("文件 / 任务", Dpi.S(210));
+            _lvTasks.Columns.Add("状态", Dpi.S(86));
+            _lvTasks.Columns.Add("进度", Dpi.S(155));
+            _lvTasks.Columns.Add("已下 / 总大小", Dpi.S(145));
+            _lvTasks.Columns.Add("分块 / 线程", Dpi.S(105));
+            _lvTasks.Columns.Add("实时速度", Dpi.S(95));
+            _lvTasks.Columns.Add("剩余时间", Dpi.S(85));
             _lvTasks.DoubleClick += OnTaskListDoubleClick;
             _lvTasks.KeyDown += OnTaskListKeyDown;
 
